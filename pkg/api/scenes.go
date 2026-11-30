@@ -950,7 +950,10 @@ func (i SceneResource) editScene(req *restful.Request, resp *restful.Response) {
 		newCast := make([]models.Actor, 0)
 		for _, v := range r.Cast {
 			nc := models.Actor{}
-			db.Where(&models.Actor{Name: v}).FirstOrCreate(&nc)
+			if err := models.GetOrCreate(db, &nc, &models.Actor{Name: v}); err != nil {
+				log.Error("Failed to get or create actor ", v, ": ", err)
+				continue
+			}
 			newCast = append(newCast, nc)
 		}
 
@@ -1038,7 +1041,10 @@ func ProcessTagChanges(scene *models.Scene, tags *[]string, db *gorm.DB) {
 		nt := models.Tag{}
 		tagClean := models.ConvertTag(v)
 		if tagClean != "" {
-			db.Where(&models.Tag{Name: tagClean}).FirstOrCreate(&nt)
+			if err := models.GetOrCreate(db, &nt, &models.Tag{Name: tagClean}); err != nil {
+				log.Error("Failed to get or create tag ", tagClean, ": ", err)
+				continue
+			}
 			newTags = append(newTags, nt)
 		}
 	}

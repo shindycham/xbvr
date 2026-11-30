@@ -147,8 +147,10 @@ func unCache(URL string, cacheDir string) {
 	hash := hex.EncodeToString(sum[:])
 	dir := path.Join(cacheDir, hash[:2])
 	filename := path.Join(dir, hash)
-	if err := os.Remove(filename); err != nil {
-		log.Fatal(err)
+	if err := os.Remove(filename); err != nil && !os.IsNotExist(err) {
+		// The cache entry is a convenience, not a requirement: never stop a
+		// scrape (let alone the process) because it could not be removed.
+		log.Warn("Could not remove scrape cache entry ", filename, ": ", err)
 	}
 }
 
@@ -195,7 +197,8 @@ func getFilenameFromURL(u string) string {
 func getTextFromHTMLWithSelector(data string, sel string) string {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(data))
 	if err != nil {
-		log.Fatal(err)
+		log.Error("Could not parse scraped HTML: ", err)
+		return ""
 	}
 	return strings.TrimSpace(doc.Find(sel).Text())
 }

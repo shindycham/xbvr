@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/araddon/dateparse"
-	"github.com/avast/retry-go/v4"
 	"github.com/jinzhu/gorm"
 	"github.com/markphelps/optional"
 
@@ -35,22 +34,7 @@ type SceneCuepoint struct {
 
 func (o *SceneCuepoint) Save() error {
 	commonDb, _ := GetCommonDB()
-
-	var err error = retry.Do(
-		func() error {
-			err := commonDb.Save(&o).Error
-			if err != nil {
-				return err
-			}
-			return nil
-		},
-	)
-
-	if err != nil {
-		log.Fatal("Failed to save ", err)
-	}
-
-	return nil
+	return SaveWithRetry(commonDb, o)
 }
 
 // Scene data model
@@ -141,22 +125,7 @@ type Config struct {
 
 func (i *Scene) Save() error {
 	commonDb, _ := GetCommonDB()
-
-	var err error = retry.Do(
-		func() error {
-			err := commonDb.Save(&i).Error
-			if err != nil {
-				return err
-			}
-			return nil
-		},
-	)
-
-	if err != nil {
-		log.Fatal("Failed to save ", err)
-	}
-
-	return nil
+	return SaveWithRetry(commonDb, i)
 }
 
 func (i *Scene) ToJSON() ([]byte, error) {
@@ -424,7 +393,10 @@ func SceneCreateUpdateFromExternal(db *gorm.DB, ext ScrapedScene) error {
 	}
 
 	var o Scene
-	db.Where(&Scene{SceneID: ext.SceneID}).FirstOrCreate(&o)
+	if err := GetOrCreate(db, &o, &Scene{SceneID: ext.SceneID}); err != nil {
+		log.Error("Failed to get or create scene ", ext.SceneID, ": ", err)
+		return err
+	}
 
 	if o.Title != ext.Title {
 		// reset scriptfile.IsExported state on title change
@@ -445,12 +417,19 @@ func SceneCreateUpdateFromExternal(db *gorm.DB, ext ScrapedScene) error {
 	o.IsSubscribed = site.Subscribed
 
 	// Clean & Associate Tags
-	var tags = o.Tags
+	knownTags := o.Tags
 	db.Model(&o).Association("Tags").Clear()
-	for idx, tag := range tags {
+	tags := make([]Tag, 0, len(knownTags))
+	for _, tag := range knownTags {
 		tmpTag := Tag{}
-		db.Where(&Tag{Name: tag.Name}).FirstOrCreate(&tmpTag)
-		tags[idx] = tmpTag
+		if err := GetOrCreate(db, &tmpTag, &Tag{Name: tag.Name}); err != nil {
+			// Skipping the tag instead of keeping the zero value is what stops
+			// the next save from re-inserting it and failing on its unique
+			// index (or on a locked database).
+			log.Error("Failed to get or create tag ", tag.Name, ": ", err)
+			continue
+		}
+		tags = append(tags, tmpTag)
 	}
 	o.Tags = tags
 	SaveWithRetry(db, &o)
@@ -460,7 +439,10 @@ func SceneCreateUpdateFromExternal(db *gorm.DB, ext ScrapedScene) error {
 	var tmpActor Actor
 	for _, name := range ext.Cast {
 		tmpActor = Actor{}
-		db.Where(&Actor{Name: strings.Replace(name, ".", "", -1)}).FirstOrCreate(&tmpActor)
+		if err := GetOrCreate(db, &tmpActor, &Actor{Name: strings.Replace(name, ".", "", -1)}); err != nil {
+			log.Error("Failed to get or create actor ", name, ": ", err)
+			continue
+		}
 		saveActor := false
 		if ext.ActorDetails[name].ImageUrl != "" {
 			if tmpActor.ImageUrl == "" {
@@ -481,9 +463,15 @@ func SceneCreateUpdateFromExternal(db *gorm.DB, ext ScrapedScene) error {
 			}
 		}
 		if saveActor {
-			tmpActor.Save()
+			// Logged and ignored: a failed actor detail update must not stop
+			// the scene from being linked to its cast.
+			if err := tmpActor.Save(); err != nil {
+				log.Error("Failed to update actor ", tmpActor.Name, ": ", err)
+			}
 		}
-		db.Model(&o).Association("Cast").Append(tmpActor)
+		if err := db.Model(&o).Association("Cast").Append(tmpActor).Error; err != nil {
+			log.Error("Failed to add actor ", tmpActor.Name, " to scene ", o.SceneID, ": ", err)
+		}
 	}
 	// delete any altrernate scene records, in case this scene was originally a linked scene
 	var extrefs []ExternalReference
@@ -621,10 +609,14 @@ func (o *Scene) PopulateSceneFieldsFromExternal(db *gorm.DB, ext ScrapedScene) {
 
 	// Clean & Associate Actors
 	var cast []Actor
-	var tmpActor Actor
 	for _, name := range ext.Cast {
-		tmpActor = Actor{}
-		db.Where(&Actor{Name: strings.Replace(name, ".", "", -1)}).FirstOrCreate(&tmpActor)
+		tmpActor := Actor{}
+		if err := GetOrCreate(db, &tmpActor, &Actor{Name: strings.Replace(name, ".", "", -1)}); err != nil {
+			// Leave the actor out instead of handing a zero-ID record to the
+			// scene save below, which would try to insert it again.
+			log.Error("Failed to get or create actor ", name, ": ", err)
+			continue
+		}
 		cast = append(cast, tmpActor)
 	}
 	o.Cast = cast

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avast/retry-go/v4"
 	"github.com/jinzhu/gorm"
 	"github.com/markphelps/optional"
 )
@@ -98,22 +97,7 @@ type ActorLink struct {
 
 func (i *Actor) Save() error {
 	commonDb, _ := GetCommonDB()
-
-	var err error = retry.Do(
-		func() error {
-			err := commonDb.Save(&i).Error
-			if err != nil {
-				return err
-			}
-			return nil
-		},
-	)
-
-	if err != nil {
-		log.Fatal("Failed to save ", err)
-	}
-
-	return nil
+	return SaveWithRetry(commonDb, i)
 }
 
 func (i *Actor) CountActorTags() {

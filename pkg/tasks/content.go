@@ -244,7 +244,10 @@ func ReapplyEdits() {
 				tagClean := models.ConvertTag(name)
 				if tagClean != "" {
 					var tag models.Tag
-					db.Where(&models.Tag{Name: tagClean}).FirstOrCreate(&tag)
+					if err := models.GetOrCreate(db, &tag, &models.Tag{Name: tagClean}); err != nil {
+						log.Error("Failed to get or create tag ", tagClean, ": ", err)
+						continue
+					}
 					if prefix == "-" {
 						db.Model(&scene).Association("Tags").Delete(&tag)
 					} else {
@@ -255,7 +258,10 @@ func ReapplyEdits() {
 			// Reapply Cast edits
 			if a.ChangedColumn == "cast" {
 				var actor models.Actor
-				db.Where(&models.Actor{Name: strings.Replace(name, ".", "", -1)}).FirstOrCreate(&actor)
+				if err := models.GetOrCreate(db, &actor, &models.Actor{Name: strings.Replace(name, ".", "", -1)}); err != nil {
+					log.Error("Failed to get or create actor ", name, ": ", err)
+					continue
+				}
 				if prefix == "-" {
 					db.Model(&scene).Association("Cast").Delete(&actor)
 				} else {
@@ -970,16 +976,26 @@ func RestoreScenes(scenes []models.Scene, inclAllSites bool, selectedSites []mod
 		var found models.Scene
 		db.Where(&models.Scene{SceneID: scene.SceneID}).First(&found)
 
+		cast := make([]models.Actor, 0, len(scene.Cast))
 		for i := 0; i <= len(scene.Cast)-1; i++ {
 			var tmpActor models.Actor
-			db.Where(&models.Actor{Name: scene.Cast[i].Name}).FirstOrCreate(&tmpActor)
-			scene.Cast[i] = tmpActor
+			if err := models.GetOrCreate(db, &tmpActor, &models.Actor{Name: scene.Cast[i].Name}); err != nil {
+				log.Error("Failed to get or create actor ", scene.Cast[i].Name, ": ", err)
+				continue
+			}
+			cast = append(cast, tmpActor)
 		}
+		scene.Cast = cast
+		tags := make([]models.Tag, 0, len(scene.Tags))
 		for i := 0; i <= len(scene.Tags)-1; i++ {
 			var tmpTag models.Tag
-			db.Where(&models.Tag{Name: scene.Tags[i].Name}).FirstOrCreate(&tmpTag)
-			scene.Tags[i] = tmpTag
+			if err := models.GetOrCreate(db, &tmpTag, &models.Tag{Name: scene.Tags[i].Name}); err != nil {
+				log.Error("Failed to get or create tag ", scene.Tags[i].Name, ": ", err)
+				continue
+			}
+			tags = append(tags, tmpTag)
 		}
+		scene.Tags = tags
 		var site models.Site
 		siteErr := site.GetIfExist(scene.ScraperId)
 		if siteErr != nil {
@@ -1379,7 +1395,10 @@ func RenameTags() {
 		for j := range currentTags {
 			nt := models.Tag{}
 			if models.ConvertTag(currentTags[j].Name) != "" {
-				db.Where(&models.Tag{Name: models.ConvertTag(currentTags[j].Name)}).FirstOrCreate(&nt)
+				if err := models.GetOrCreate(db, &nt, &models.Tag{Name: models.ConvertTag(currentTags[j].Name)}); err != nil {
+					log.Error("Failed to get or create tag ", currentTags[j].Name, ": ", err)
+					continue
+				}
 				newTags = append(newTags, nt)
 			}
 		}

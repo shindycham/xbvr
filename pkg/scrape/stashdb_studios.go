@@ -91,7 +91,10 @@ func processScrapedScene(stashScene models.StashScene, masterSiteId string, comm
 		tmpActor := models.Actor{}
 		commonDb.Where(&models.Actor{Name: strings.Replace(modelName, ".", "", -1)}).First(&tmpActor)
 		if tmpActor.ID == 0 {
-			commonDb.Where(&models.Actor{Name: strings.Replace(modelName, ".", "", -1)}).FirstOrCreate(&tmpActor)
+			if err := models.GetOrCreate(commonDb, &tmpActor, &models.Actor{Name: strings.Replace(modelName, ".", "", -1)}); err != nil {
+				log.Error("Failed to get or create actor ", modelName, ": ", err)
+				continue
+			}
 			stashPerformer := GetStashPerformer(model.Performer.ID)
 			externalreference.UpdateXbvrActor(stashPerformer.Data.Performer, tmpActor.ID)
 		}
