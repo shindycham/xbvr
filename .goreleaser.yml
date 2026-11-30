@@ -108,6 +108,8 @@ dockers:
     build_flag_templates:
       - --platform=linux/amd64
       - --no-cache
+      - --provenance=false
+      - --sbom=false
       - --label=org.opencontainers.image.source=https://github.com/{{.Env.GITHUB_USER}}/{{.Env.GITHUB_PROJECT}}
       - --label=org.opencontainers.image.title={{ .ProjectName }}
       - --label=org.opencontainers.image.version={{ .Version }}
@@ -127,6 +129,8 @@ dockers:
     build_flag_templates:
       - --platform=linux/arm64
       - --no-cache
+      - --provenance=false
+      - --sbom=false
       - --label=org.opencontainers.image.source=https://github.com/{{.Env.GITHUB_USER}}/{{.Env.GITHUB_PROJECT}}
       - --label=org.opencontainers.image.title={{ .ProjectName }}
       - --label=org.opencontainers.image.version={{ .Version }}
@@ -147,6 +151,8 @@ dockers:
     build_flag_templates:
       - --platform=linux/arm/v7
       - --no-cache
+      - --provenance=false
+      - --sbom=false
       - --label=org.opencontainers.image.source=https://github.com/{{.Env.GITHUB_USER}}/{{.Env.GITHUB_PROJECT}}
       - --label=org.opencontainers.image.title={{ .ProjectName }}
       - --label=org.opencontainers.image.version={{ .Version }}
