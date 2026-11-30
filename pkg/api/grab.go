@@ -64,7 +64,11 @@ func (i GrabResource) WebService() *restful.WebService {
 	ws.Route(ws.POST("/remove").To(i.remove).
 		Metadata(restfulspec.KeyOpenAPITags, tags))
 
+	// The route reads no entity, so a bare POST without a Content-Type is a
+	// valid request. Without this go-restful rejects it with 415 and the
+	// Downloads page shows a red "Unsupported Media Type" after Refresh.
 	ws.Route(ws.POST("/refresh").To(i.refresh).
+		AllowedMethodsWithoutContentType([]string{"POST"}).
 		Metadata(restfulspec.KeyOpenAPITags, tags))
 
 	ws.Route(ws.POST("/test-indexer").To(i.testIndexer).
