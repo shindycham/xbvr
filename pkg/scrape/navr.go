@@ -246,7 +246,7 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 	})
 
 	siteCollector.OnHTML(naughtyAmericaPaginationSelector, func(e *colly.HTMLElement) {
-		if limitScraping {
+		if limitScraping || atomic.LoadInt32(&blocked) != 0 {
 			return
 		}
 		pageURL := e.Request.AbsoluteURL(e.Attr("href"))
@@ -259,6 +259,12 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 	})
 
 	siteCollector.OnHTML(naughtyAmericaSceneItemSelector, func(e *colly.HTMLElement) {
+		// Once the WAF has challenged us, further scene pages cannot be read.
+		// Stop walking the listing instead of asking a blocking site another
+		// thousand times; a new scrape with fresh cookies starts over.
+		if atomic.LoadInt32(&blocked) != 0 {
+			return
+		}
 		sceneURL := strings.Split(e.Request.AbsoluteURL(e.Attr("href")), "?")[0]
 
 		// If scene exist in database, there's no need to scrape
