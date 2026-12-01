@@ -117,8 +117,9 @@
                 v-if="g.status === 'completed'"
                 size="is-small"
                 :loading="g.mapping && g.mapping.status === 'checking'"
+                :title="$t('Checks whether the file is in the library and linked to a scene. This is not the path mapping.')"
                 @click="remapGrab(g)">
-                {{ $t('Check mapping') }}
+                {{ $t('Check scene match') }}
               </b-button>
               <b-button size="is-small" @click="removeGrab(g)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
             </template>
@@ -187,8 +188,9 @@
               v-if="d.status === 'completed'"
               size="is-small"
               :loading="d.mapping && d.mapping.status === 'checking'"
+              :title="$t('Checks whether the file is in the library and linked to a scene. This is not the path mapping.')"
               @click="remap(d)">
-              {{ $t('Check mapping') }}
+              {{ $t('Check scene match') }}
             </b-button>
             <b-button size="is-small" @click="remove(d)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
           </template>
@@ -288,16 +290,16 @@ export default {
       return this.$t(status.charAt(0).toUpperCase() + status.slice(1))
     },
     mappingLabel (mapping) {
-      if (!mapping || !mapping.status) return this.$t('Mapping unknown')
+      if (!mapping || !mapping.status) return this.$t('Match unknown')
       switch (mapping.status) {
         case 'mapped': {
-          const label = mapping.scene_available === false ? this.$t('Mapped (not available)') : this.$t('Mapped')
+          const label = mapping.scene_available === false ? this.$t('Scene found (not available)') : this.$t('Scene found')
           return mapping.scene_title ? label + ': ' + mapping.scene_title : label
         }
-        case 'unmapped': return this.$t('Not mapped')
-        case 'checking': return this.$t('Checking mapping…')
-        case 'pending': return this.$t('Mapping pending')
-        default: return this.$t('Mapping unknown')
+        case 'unmapped': return this.$t('No scene match')
+        case 'checking': return this.$t('Checking scene match…')
+        case 'pending': return this.$t('Match pending')
+        default: return this.$t('Match unknown')
       }
     },
     mappingType (mapping) {

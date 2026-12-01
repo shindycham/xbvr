@@ -154,7 +154,11 @@ func TestRemapGrabRunsInBackground(t *testing.T) {
 	oldRemap := remapDestination
 	remapDestination = func(destination string) MappingInfo {
 		done <- destination
-		return MappingInfo{Status: MappingStatusUnmapped, Error: "no scene matched"}
+		return MappingInfo{
+			Status:   MappingStatusUnmapped,
+			Error:    "no scene matched",
+			FilePath: "/library/moved.mp4",
+		}
 	}
 	t.Cleanup(func() { remapDestination = oldRemap })
 
@@ -183,6 +187,9 @@ func TestRemapGrabRunsInBackground(t *testing.T) {
 	waitForMapping(t, func() bool {
 		return GetGrabs()[0].Mapping.Status == MappingStatusUnmapped
 	})
+	if destination := GetGrabs()[0].Destination; destination != "/library/moved.mp4" {
+		t.Errorf("destination = %q, want the resolved library path", destination)
+	}
 }
 
 func TestRemapRejectsUnfinishedEntries(t *testing.T) {

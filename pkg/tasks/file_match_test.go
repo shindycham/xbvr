@@ -223,3 +223,35 @@ func TestMatchFileByReleaseNameAttachesScene(t *testing.T) {
 		t.Errorf("scene filenames_arr = %q, want it to contain %q", savedScene.FilenamesArr, file.Filename)
 	}
 }
+
+func TestResolveFileRowFallsBackToUniqueBasename(t *testing.T) {
+	db := openMatchingTestDB(t)
+
+	file := models.File{Path: "/library/sub", Filename: "scene.mp4", Type: "video", VolumeID: 1}
+	if err := db.Create(&file).Error; err != nil {
+		t.Fatalf("creating file: %v", err)
+	}
+
+	resolved, ok := resolveFileRow(db, "/old/place/scene.mp4")
+	if !ok {
+		t.Fatal("resolveFileRow did not find the moved file by basename")
+	}
+	if resolved.ID != file.ID {
+		t.Errorf("resolved file id %d, want %d", resolved.ID, file.ID)
+	}
+}
+
+func TestResolveFileRowRejectsAmbiguousBasename(t *testing.T) {
+	db := openMatchingTestDB(t)
+
+	for _, path := range []string{"/library/a", "/library/b"} {
+		file := models.File{Path: path, Filename: "scene.mp4", Type: "video", VolumeID: 1}
+		if err := db.Create(&file).Error; err != nil {
+			t.Fatalf("creating file: %v", err)
+		}
+	}
+
+	if _, ok := resolveFileRow(db, "/old/place/scene.mp4"); ok {
+		t.Fatal("resolveFileRow matched an ambiguous basename")
+	}
+}

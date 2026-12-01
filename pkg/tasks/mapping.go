@@ -49,9 +49,13 @@ type MappingInfo struct {
 	// SceneAvailable reports whether the mapped scene is actually usable (its
 	// file exists on a mounted volume). A file can be mapped and still not show
 	// up in the library when the volume is not mounted.
-	SceneAvailable bool      `json:"scene_available"`
-	CheckedAt      time.Time `json:"checked_at,omitempty"`
-	Error          string    `json:"error,omitempty"`
+	SceneAvailable bool `json:"scene_available"`
+	// FilePath is the indexed path that was used for the match. It can differ
+	// from the recorded destination after the user moved the file; the history
+	// entry is updated to it so the next check finds the file directly.
+	FilePath  string    `json:"file_path,omitempty"`
+	CheckedAt time.Time `json:"checked_at,omitempty"`
+	Error     string    `json:"error,omitempty"`
 }
 
 // lookupFileMapping reads the current mapping without changing anything. It is
@@ -76,11 +80,12 @@ func checkFileMapping(destination string) MappingInfo {
 	}
 	defer db.Close()
 
-	file, ok := findFileRow(db, destination)
+	file, ok := resolveFileRow(db, destination)
 	if !ok {
 		info.Error = "the file is not indexed in the library yet"
 		return info
 	}
+	info.FilePath = file.GetPath()
 	return mappingForFile(db, file, info.CheckedAt)
 }
 
@@ -107,19 +112,20 @@ func remapFile(destination string) MappingInfo {
 	}
 	defer db.Close()
 
-	file, ok := findFileRow(db, destination)
+	file, ok := resolveFileRow(db, destination)
 	if !ok {
 		// Do not scan a volume here: a check triggered from the Downloads page
 		// must stay quick, and a full volume scan can take minutes. The import
 		// path already runs a rescan; when that was skipped or the folder is not
 		// a configured volume, the user has to fix the volume and rescan.
 		if _, inside := volumeContainingPath(db, destination); !inside {
-			info.Error = "the file is not inside a configured storage volume; change the import folder or add its folder in Options -> Storage"
+			info.Error = fmt.Sprintf("the recorded file %q is outside the configured storage folders; move it into the library and rescan", filepath.Base(destination))
 		} else {
-			info.Error = "the file is not indexed in the library yet; run a library rescan first"
+			info.Error = fmt.Sprintf("the recorded file %q is not indexed in the library yet; run a library rescan", filepath.Base(destination))
 		}
 		return info
 	}
+	info.FilePath = file.GetPath()
 	if file.SceneID != 0 {
 		return mappingForFile(db, file, info.CheckedAt)
 	}
@@ -143,6 +149,25 @@ func remapFile(destination string) MappingInfo {
 		info.Error = "no scene matched this file"
 	}
 	return info
+}
+
+// resolveFileRow finds the library row for a path. When the exact path is
+// gone - which is normal after the user moves a finished download into the
+// library - a unique file with the same basename is used instead. That lets an
+// old history entry heal after a move and rescan.
+func resolveFileRow(db *gorm.DB, fullPath string) (models.File, bool) {
+	if file, ok := findFileRow(db, fullPath); ok {
+		return file, true
+	}
+
+	var files []models.File
+	if err := db.Where("filename = ? AND type = ?", filepath.Base(fullPath), "video").Limit(2).Find(&files).Error; err != nil {
+		return models.File{}, false
+	}
+	if len(files) == 1 && files[0].VolumeID != 0 {
+		return files[0], true
+	}
+	return models.File{}, false
 }
 
 // volumeContainingPath reports whether a path is inside any configured volume.
@@ -304,6 +329,9 @@ func RemapDownload(id string) (Download, error) {
 		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
+		if info.FilePath != "" {
+			state.snapshot.Destination = info.FilePath
+		}
 		state.mu.Unlock()
 		publishDownload(state)
 	}(snap.Destination)
@@ -343,6 +371,9 @@ func RemapGrab(id string) (Grab, error) {
 		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
+		if info.FilePath != "" {
+			state.snapshot.Destination = info.FilePath
+		}
 		state.mu.Unlock()
 		publishGrab(state)
 	}(snap.Destination)
