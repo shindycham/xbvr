@@ -415,7 +415,10 @@ export default {
                 message: `Add new config`,
                 inputAttrs: {
                     placeholder: 'domainname-scraper or domainname-trailers e.g. naughtyamerica-trailers',
-                    maxlength: 20,
+                    // Domains such as naughtyamerica.com need more than 20 characters
+                    // for their <domain>-scraper key, and a truncated key silently
+                    // drops the config.
+                    maxlength: 64,
                     value: this.kvName
                 },
                 confirmText: 'Add',
