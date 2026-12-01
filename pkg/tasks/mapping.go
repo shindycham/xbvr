@@ -90,35 +90,49 @@ func checkFileMapping(destination string) MappingInfo {
 }
 
 // remapFile retries the matching for a file after the user changed a mapping
-// setting. It indexes the file's volume when the file is not known yet, then
-// runs the same filename and release-name matching a full rescan uses, but only
-// for this file.
+// setting. It resolves the current library row first, so a file that was moved
+// into the library since the download finished is found by its basename, then
+// runs the same filename and release-name matching a full rescan uses for that
+// one file.
 func remapFile(destination string) MappingInfo {
-	info := MappingInfo{Status: MappingStatusUnmapped, CheckedAt: time.Now()}
 	destination = strings.TrimSpace(destination)
 	if destination == "" {
-		info.Error = "no destination file was recorded"
-		return info
-	}
-	if _, err := os.Stat(destination); err != nil {
-		info.Error = "the file is no longer on disk"
-		return info
+		return MappingInfo{
+			Status:    MappingStatusUnmapped,
+			CheckedAt: time.Now(),
+			Error:     "no destination file was recorded",
+		}
 	}
 
 	db, err := models.GetDB()
 	if err != nil {
-		info.Error = err.Error()
-		return info
+		return MappingInfo{
+			Status:    MappingStatusUnmapped,
+			CheckedAt: time.Now(),
+			Error:     err.Error(),
+		}
 	}
 	defer db.Close()
 
+	return remapFileWithDB(db, destination)
+}
+
+// remapFileWithDB is remapFile with a caller-supplied database, so the path
+// resolution can be tested without the real library.
+func remapFileWithDB(db *gorm.DB, destination string) MappingInfo {
+	info := MappingInfo{Status: MappingStatusUnmapped, CheckedAt: time.Now()}
+
+	// Resolve before checking the recorded path: after a manual move the old
+	// path is gone, but the file is still in the library under a new one.
 	file, ok := resolveFileRow(db, destination)
 	if !ok {
 		// Do not scan a volume here: a check triggered from the Downloads page
 		// must stay quick, and a full volume scan can take minutes. The import
 		// path already runs a rescan; when that was skipped or the folder is not
 		// a configured volume, the user has to fix the volume and rescan.
-		if _, inside := volumeContainingPath(db, destination); !inside {
+		if _, err := os.Stat(destination); err != nil {
+			info.Error = fmt.Sprintf("the recorded file %q is no longer on disk and was not found in the library", filepath.Base(destination))
+		} else if _, inside := volumeContainingPath(db, destination); !inside {
 			info.Error = fmt.Sprintf("the recorded file %q is outside the configured storage folders; move it into the library and rescan", filepath.Base(destination))
 		} else {
 			info.Error = fmt.Sprintf("the recorded file %q is not indexed in the library yet; run a library rescan", filepath.Base(destination))
@@ -130,7 +144,7 @@ func remapFile(destination string) MappingInfo {
 		return mappingForFile(db, file, info.CheckedAt)
 	}
 
-	tlog := log.WithFields(map[string]interface{}{"task": "mapping", "file": filepath.Base(destination)})
+	tlog := log.WithFields(map[string]interface{}{"task": "mapping", "file": filepath.Base(file.Filename)})
 	matched := matchFileByFilename(db, &file, tlog)
 	if !matched && config.Config.ReleaseMatching.Enabled {
 		studios := loadSceneStudios(db)
@@ -225,6 +239,7 @@ func mappingForFile(db *gorm.DB, file models.File, checkedAt time.Time) MappingI
 		SceneID:        scene.SceneID,
 		SceneTitle:     scene.Title,
 		SceneAvailable: scene.IsAvailable,
+		FilePath:       file.GetPath(),
 		CheckedAt:      checkedAt,
 	}
 	if !scene.IsAvailable {

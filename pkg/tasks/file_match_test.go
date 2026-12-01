@@ -255,3 +255,41 @@ func TestResolveFileRowRejectsAmbiguousBasename(t *testing.T) {
 		t.Fatal("resolveFileRow matched an ambiguous basename")
 	}
 }
+
+func TestRemapFileFindsMovedLibraryFile(t *testing.T) {
+	db := openMatchingTestDB(t)
+
+	scene := models.Scene{SceneID: "vrbangers-1", Title: "Mapped Scene", IsAvailable: true}
+	if err := db.Create(&scene).Error; err != nil {
+		t.Fatalf("creating scene: %v", err)
+	}
+	file := models.File{Path: "/library", Filename: "moved.mp4", Type: "video", SceneID: scene.ID, VolumeID: 1}
+	if err := db.Create(&file).Error; err != nil {
+		t.Fatalf("creating file: %v", err)
+	}
+
+	// The recorded path from the download no longer exists; the file was moved
+	// into the library and indexed there.
+	info := remapFileWithDB(db, "/old/download/folder/moved.mp4")
+	if info.Status != MappingStatusMapped {
+		t.Fatalf("status = %q, want mapped (%s)", info.Status, info.Error)
+	}
+	if info.FilePath != file.GetPath() {
+		t.Errorf("file path = %q, want %q", info.FilePath, file.GetPath())
+	}
+	if info.SceneID != "vrbangers-1" {
+		t.Errorf("scene id = %q", info.SceneID)
+	}
+}
+
+func TestRemapFileExplainsMissingFile(t *testing.T) {
+	db := openMatchingTestDB(t)
+
+	info := remapFileWithDB(db, "/old/download/folder/never-indexed.mp4")
+	if info.Status != MappingStatusUnmapped {
+		t.Fatalf("status = %q, want unmapped", info.Status)
+	}
+	if !strings.Contains(info.Error, "no longer on disk") {
+		t.Errorf("error = %q, want it to mention the missing file", info.Error)
+	}
+}
