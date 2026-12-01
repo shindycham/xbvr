@@ -91,6 +91,7 @@ func TestRemapDownloadRunsInBackground(t *testing.T) {
 		ID:          "slr:1:2160p:h264",
 		Status:      DownloadStatusCompleted,
 		StartedAt:   time.Now(),
+		SceneDBID:   41,
 		Destination: "/library/scene.mp4",
 	}}
 	downloads.mu.Unlock()
@@ -110,6 +111,14 @@ func TestRemapDownloadRunsInBackground(t *testing.T) {
 	// The remap goroutine writes the history after publishing the result.
 	// Wait for both writes, otherwise the test cleanup can restore the store
 	// while the goroutine is still using it.
+	attached := make(chan uint, 1)
+	oldAttach := attachFileToScene
+	attachFileToScene = func(_ string, sceneDBID uint) error {
+		attached <- sceneDBID
+		return nil
+	}
+	t.Cleanup(func() { attachFileToScene = oldAttach })
+
 	saves := make(chan struct{}, 4)
 	oldSave := downloadHistoryStore.save
 	downloadHistoryStore.save = func(in []Download) error {
@@ -125,6 +134,9 @@ func TestRemapDownloadRunsInBackground(t *testing.T) {
 	}
 	if snap.Mapping.Status != MappingStatusChecking {
 		t.Fatalf("returned status = %q, want checking", snap.Mapping.Status)
+	}
+	if scene := <-attached; scene != 41 {
+		t.Errorf("attached scene = %d, want 41", scene)
 	}
 	if destination := <-done; destination != "/library/scene.mp4" {
 		t.Errorf("remap got destination %q", destination)
@@ -146,6 +158,7 @@ func TestRemapGrabRunsInBackground(t *testing.T) {
 		ID:          "nzb:7:ref",
 		Status:      GrabStatusCompleted,
 		StartedAt:   time.Now(),
+		SceneDBID:   42,
 		Destination: "/library/release.mp4",
 	}}
 	grabStore.mu.Unlock()
@@ -162,6 +175,14 @@ func TestRemapGrabRunsInBackground(t *testing.T) {
 	}
 	t.Cleanup(func() { remapDestination = oldRemap })
 
+	attached := make(chan uint, 1)
+	oldAttach := attachFileToScene
+	attachFileToScene = func(_ string, sceneDBID uint) error {
+		attached <- sceneDBID
+		return nil
+	}
+	t.Cleanup(func() { attachFileToScene = oldAttach })
+
 	saves := make(chan struct{}, 4)
 	oldSave := grabHistoryStore.save
 	grabHistoryStore.save = func(in []Grab) error {
@@ -177,6 +198,9 @@ func TestRemapGrabRunsInBackground(t *testing.T) {
 	}
 	if snap.Mapping.Status != MappingStatusChecking {
 		t.Fatalf("returned status = %q, want checking", snap.Mapping.Status)
+	}
+	if scene := <-attached; scene != 42 {
+		t.Errorf("attached scene = %d, want 42", scene)
 	}
 	if destination := <-done; destination != "/library/release.mp4" {
 		t.Errorf("remap got destination %q", destination)

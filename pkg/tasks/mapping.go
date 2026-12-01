@@ -340,7 +340,18 @@ func RemapDownload(id string) (Download, error) {
 	state.mu.Unlock()
 	publishDownload(state)
 
-	go func(destination string) {
+	go func(destination string, sceneDBID uint) {
+		// The history already knows which scene this download was started for.
+		// Attach it before the generic matcher runs, so a release name the
+		// matcher does not recognise cannot keep a known scene unavailable.
+		if sceneDBID != 0 {
+			if err := attachFileToScene(destination, sceneDBID); err != nil {
+				log.WithFields(map[string]interface{}{
+					"task":  "mapping",
+					"scene": sceneDBID,
+				}).Warnf("Could not attach the file to its known scene: %s", err)
+			}
+		}
 		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
@@ -349,7 +360,7 @@ func RemapDownload(id string) (Download, error) {
 		}
 		state.mu.Unlock()
 		publishDownload(state)
-	}(snap.Destination)
+	}(snap.Destination, snap.SceneDBID)
 
 	return snap, nil
 }
@@ -382,7 +393,15 @@ func RemapGrab(id string) (Grab, error) {
 	state.mu.Unlock()
 	publishGrab(state)
 
-	go func(destination string) {
+	go func(destination string, sceneDBID uint) {
+		if sceneDBID != 0 {
+			if err := attachFileToScene(destination, sceneDBID); err != nil {
+				log.WithFields(map[string]interface{}{
+					"task":  "mapping",
+					"scene": sceneDBID,
+				}).Warnf("Could not attach the file to its known scene: %s", err)
+			}
+		}
 		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
@@ -391,7 +410,7 @@ func RemapGrab(id string) (Grab, error) {
 		}
 		state.mu.Unlock()
 		publishGrab(state)
-	}(snap.Destination)
+	}(snap.Destination, snap.SceneDBID)
 
 	return snap, nil
 }
