@@ -81,6 +81,9 @@ func (i DownloadResource) WebService() *restful.WebService {
 	ws.Route(ws.POST("/remove").To(i.remove).
 		Metadata(restfulspec.KeyOpenAPITags, tags))
 
+	ws.Route(ws.POST("/remap").To(i.remap).
+		Metadata(restfulspec.KeyOpenAPITags, tags))
+
 	return ws
 }
 
@@ -195,4 +198,23 @@ func (i DownloadResource) remove(req *restful.Request, resp *restful.Response) {
 	}
 	tasks.RemoveDownload(r.ID)
 	resp.WriteHeaderAndEntity(http.StatusOK, map[string]string{"status": "removed"})
+}
+
+// remap re-runs the file-to-scene matching for a finished download. The check
+// runs in the background; the UI polls /list like it does for progress.
+func (i DownloadResource) remap(req *restful.Request, resp *restful.Response) {
+	var r RequestDownloadID
+	if err := req.ReadEntity(&r); err != nil {
+		APIError(req, resp, http.StatusBadRequest, err)
+		return
+	}
+	download, err := tasks.RemapDownload(r.ID)
+	if err != nil {
+		resp.WriteHeaderAndEntity(http.StatusBadRequest, map[string]interface{}{
+			"error":    err.Error(),
+			"download": download,
+		})
+		return
+	}
+	resp.WriteHeaderAndEntity(http.StatusOK, download)
 }

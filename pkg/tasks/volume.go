@@ -1,12 +1,9 @@
 package tasks
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -22,7 +19,6 @@ import (
 	"github.com/xbapps/xbvr/pkg/config"
 	"github.com/xbapps/xbvr/pkg/ffprobe"
 	"github.com/xbapps/xbvr/pkg/models"
-	"github.com/xbapps/xbvr/pkg/scrape"
 )
 
 // The allowed video extensions are set in the config.go file as they now are user configurable
@@ -33,191 +29,106 @@ func getAllowedVideoExt() []string {
 	return config.Config.Storage.VideoExt
 }
 
-func RescanVolumes(id int) {
-	if !models.CheckLock("rescan") {
-		models.CreateLock("rescan")
-		defer models.RemoveLock("rescan")
-
-		tlog := log.WithFields(logrus.Fields{"task": "rescan"})
-		tlog.Infof("Start scanning volumes")
-
-		models.CheckVolumes()
-
-		db, _ := models.GetDB()
-		defer db.Close()
-
-		removeOrphanedFiles(db, tlog)
-
-		var vol []models.Volume
-		if id > 0 {
-			db.Where("id=?", id).Find(&vol)
-		} else {
-			db.Find(&vol)
-		}
-
-		for i := range vol {
-			tlog.Infof("Scanning %v", vol[i].Path)
-
-			switch vol[i].Type {
-			case "local":
-				scanLocalVolume(vol[i], db, tlog)
-			case "putio":
-				scanPutIO(vol[i], db, tlog)
-			}
-		}
-
-		// Match Scene to File
-		var files []models.File
-		var scenes []models.Scene
-		var extrefs []models.ExternalReference
-
-		tlog.Infof("Matching Scenes to known filenames")
-		db.Model(&models.File{}).Where("files.scene_id = 0").Find(&files)
-
-		escape := func(s string) string {
-			var buffer bytes.Buffer
-			json.HTMLEscape(&buffer, []byte(s))
-			return buffer.String()
-		}
-
-		for i := range files {
-			unescapedFilename := path.Base(files[i].Filename)
-			filename := escape(unescapedFilename)
-			filename2 := strings.Replace(filename, ".funscript", ".mp4", -1)
-			filename3 := strings.Replace(filename, ".hsp", ".mp4", -1)
-			filename4 := strings.Replace(filename, ".srt", ".mp4", -1)
-			filename5 := strings.Replace(filename, ".cmscript", ".mp4", -1)
-			err := db.Where("filenames_arr LIKE ? OR filenames_arr LIKE ? OR filenames_arr LIKE ? OR filenames_arr LIKE ? OR filenames_arr LIKE ?", `%"`+filename+`"%`, `%"`+filename2+`"%`, `%"`+filename3+`"%`, `%"`+filename4+`"%`, `%"`+filename5+`"%`).Find(&scenes).Error
-			if err != nil {
-				log.Error(err, " when matching "+unescapedFilename)
-			}
-			if len(scenes) == 0 && config.Config.Advanced.UseAltSrcInFileMatching {
-				// check if the filename matches in external_reference record
-
-				db.Preload("XbvrLinks").Where("external_source like 'alternate scene %' and external_data LIKE ? OR external_data LIKE ? OR external_data LIKE ? OR external_data LIKE ? OR external_data LIKE ?", `%"`+filename+`%`, `%"`+filename2+`%`, `%"`+filename3+`%`, `%"`+filename4+`%`, `%"`+filename5+`%`).Find(&extrefs)
-				if len(extrefs) == 1 {
-					if len(extrefs[0].XbvrLinks) == 1 {
-						// the scene id will be the Internal DB Id from the associated link
-						var scene models.Scene
-						scene.GetIfExistByPK(extrefs[0].XbvrLinks[0].InternalDbId)
-						// Add File to the list of Scene filenames
-						var pfTxt []string
-						err = json.Unmarshal([]byte(scene.FilenamesArr), &pfTxt)
-						if err != nil {
-							continue
-						}
-						pfTxt = append(pfTxt, files[i].Filename)
-						tmp, err := json.Marshal(pfTxt)
-						if err == nil {
-							scene.FilenamesArr = string(tmp)
-						}
-						scene.Save()
-						scenes = append(scenes, scene)
-					}
-				}
-			}
-			if len(scenes) == 1 {
-				files[i].SceneID = scenes[0].ID
-				files[i].Save()
-				scenes[0].UpdateStatus()
-			} else {
-				if config.Config.Storage.MatchOhash && config.Config.Advanced.StashApiKey != "" {
-					hash := files[i].OsHash
-					if len(hash) < 16 {
-						// the has in xbvr is sometiomes < 16 pad with zeros
-						paddingLength := 16 - len(hash)
-						hash = strings.Repeat("0", paddingLength) + hash
-					}
-					queryVariable := `
-				{"input":{
-					"fingerprints": {					
-						"value": "` + hash + `",
-						"modifier": "INCLUDES"
-					},				
-					"page": 1
-				}
-				}`
-					// call Stashdb graphql searching for os_hash
-					stashMatches := scrape.GetScenePage(queryVariable)
-					for _, match := range stashMatches.Data.QueryScenes.Scenes {
-						if match.ID != "" {
-							var externalRefLink models.ExternalReferenceLink
-							db.Where(&models.ExternalReferenceLink{ExternalSource: "stashdb scene", ExternalId: match.ID}).First(&externalRefLink)
-							if externalRefLink.ID != 0 {
-								files[i].SceneID = externalRefLink.InternalDbId
-								files[i].Save()
-								var scene models.Scene
-								scene.GetIfExistByPK(externalRefLink.InternalDbId)
-
-								// add filename tyo the array
-								var pfTxt []string
-								json.Unmarshal([]byte(scene.FilenamesArr), &pfTxt)
-								pfTxt = append(pfTxt, files[i].Filename)
-								tmp, _ := json.Marshal(pfTxt)
-								scene.FilenamesArr = string(tmp)
-								scene.Save()
-								models.AddAction(scene.SceneID, "match", "filenames_arr", scene.FilenamesArr)
-
-								scene.UpdateStatus()
-								log.Infof("File %s matched to Scene %s matched using stashdb hash %s", path.Base(files[i].Filename), scene.SceneID, hash)
-							}
-						}
-					}
-				}
-			}
-
-			if (i % 50) == 0 {
-				tlog.Infof("Matching Scenes to known filenames (%v/%v)", i+1, len(files))
-			}
-		}
-
-		// Torrent and NZB releases are named after the studio, date and
-		// performers rather than after any filename a scraper recorded, so they
-		// need a second matching pass.
-		tlog.Infof("Matching Scenes to release names")
-		if n := MatchUnmatchedFiles(db, tlog); n > 0 {
-			tlog.Infof("Matched %v file(s) by release name", n)
-		}
-
-		tlog.Infof("Generating heatmaps")
-		GenerateHeatmaps(tlog)
-
-		tlog.Infof("Scanning complete")
-
-		// Inform UI about state change
-		common.PublishWS("state.change.optionsStorage", nil)
-
-		// Grab metrics
-		var localFilesCount int64
-		db.Model(models.File{}).
-			Joins("left join volumes on files.volume_id = volumes.id").
-			Where("volumes.type = ?", "local").
-			Count(&localFilesCount)
-		common.AddMetricPoint("local_files_count", float64(localFilesCount))
-
-		var localFiles []models.File
-		var localFilesSize int64 = 0
-		db.Model(models.File{}).
-			Joins("left join volumes on files.volume_id = volumes.id").
-			Where("volumes.type = ?", "local").
-			Scan(&localFiles)
-		for _, v := range localFiles {
-			localFilesSize = localFilesSize + v.Size
-		}
-		common.AddMetricPoint("local_files_size", float64(localFilesSize))
-
-		r := models.RequestSceneList{}
-		common.AddMetricPoint("scenes_scraped", float64(models.QueryScenes(r, false).Results))
-
-		r = models.RequestSceneList{IsAvailable: optional.NewBool(true)}
-		common.AddMetricPoint("scenes_downloaded", float64(models.QueryScenes(r, false).Results))
-
-		r = models.RequestSceneList{IsWatched: optional.NewBool(true)}
-		common.AddMetricPoint("scenes_watched_overall", float64(models.QueryScenes(r, false).Results))
-
-		r = models.RequestSceneList{IsWatched: optional.NewBool(false), IsAvailable: optional.NewBool(true)}
-		common.AddMetricPoint("scenes_downloaded_unwatched", float64(models.QueryScenes(r, false).Results))
+// RescanVolumes scans the configured volumes and matches their files to scenes.
+// It reports whether it actually ran: a rescan already in progress owns the
+// lock, and the caller then cannot assume that its file has been indexed.
+func RescanVolumes(id int) bool {
+	if models.CheckLock("rescan") {
+		return false
 	}
+
+	models.CreateLock("rescan")
+	defer models.RemoveLock("rescan")
+
+	tlog := log.WithFields(logrus.Fields{"task": "rescan"})
+	tlog.Infof("Start scanning volumes")
+
+	models.CheckVolumes()
+
+	db, _ := models.GetDB()
+	defer db.Close()
+
+	removeOrphanedFiles(db, tlog)
+
+	var vol []models.Volume
+	if id > 0 {
+		db.Where("id=?", id).Find(&vol)
+	} else {
+		db.Find(&vol)
+	}
+
+	for i := range vol {
+		tlog.Infof("Scanning %v", vol[i].Path)
+
+		switch vol[i].Type {
+		case "local":
+			scanLocalVolume(vol[i], db, tlog)
+		case "putio":
+			scanPutIO(vol[i], db, tlog)
+		}
+	}
+
+	// Match Scene to File
+	var files []models.File
+
+	tlog.Infof("Matching Scenes to known filenames")
+	db.Model(&models.File{}).Where("files.scene_id = 0").Find(&files)
+
+	for i := range files {
+		matchFileByFilename(db, &files[i], tlog)
+		if (i % 50) == 0 {
+			tlog.Infof("Matching Scenes to known filenames (%v/%v)", i+1, len(files))
+		}
+	}
+
+	// Torrent and NZB releases are named after the studio, date and
+	// performers rather than after any filename a scraper recorded, so they
+	// need a second matching pass.
+	tlog.Infof("Matching Scenes to release names")
+	if n := MatchUnmatchedFiles(db, tlog); n > 0 {
+		tlog.Infof("Matched %v file(s) by release name", n)
+	}
+
+	tlog.Infof("Generating heatmaps")
+	GenerateHeatmaps(tlog)
+
+	tlog.Infof("Scanning complete")
+
+	// Inform UI about state change
+	common.PublishWS("state.change.optionsStorage", nil)
+
+	// Grab metrics
+	var localFilesCount int64
+	db.Model(models.File{}).
+		Joins("left join volumes on files.volume_id = volumes.id").
+		Where("volumes.type = ?", "local").
+		Count(&localFilesCount)
+	common.AddMetricPoint("local_files_count", float64(localFilesCount))
+
+	var localFiles []models.File
+	var localFilesSize int64 = 0
+	db.Model(models.File{}).
+		Joins("left join volumes on files.volume_id = volumes.id").
+		Where("volumes.type = ?", "local").
+		Scan(&localFiles)
+	for _, v := range localFiles {
+		localFilesSize = localFilesSize + v.Size
+	}
+	common.AddMetricPoint("local_files_size", float64(localFilesSize))
+
+	r := models.RequestSceneList{}
+	common.AddMetricPoint("scenes_scraped", float64(models.QueryScenes(r, false).Results))
+
+	r = models.RequestSceneList{IsAvailable: optional.NewBool(true)}
+	common.AddMetricPoint("scenes_downloaded", float64(models.QueryScenes(r, false).Results))
+
+	r = models.RequestSceneList{IsWatched: optional.NewBool(true)}
+	common.AddMetricPoint("scenes_watched_overall", float64(models.QueryScenes(r, false).Results))
+
+	r = models.RequestSceneList{IsWatched: optional.NewBool(false), IsAvailable: optional.NewBool(true)}
+	common.AddMetricPoint("scenes_downloaded_unwatched", float64(models.QueryScenes(r, false).Results))
+
+	return true
 }
 
 // removeOrphanedFiles deletes file rows that belong to no volume.

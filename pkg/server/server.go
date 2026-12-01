@@ -61,6 +61,12 @@ func StartServer(version, commit, branch, date string) {
 
 	migrations.Migrate("0024-drop-actions-old")
 
+	// Restore the provider downloads from the previous run. This runs after
+	// the synchronous part of the migration so the KV table exists even on a
+	// fresh database. Grabs have their own restore path below, because their
+	// state lives in an external client.
+	tasks.LoadDownloadHistory()
+
 	// Run migrations in background
 	go func() {
 		config.State.Migration.IsRunning = true
@@ -77,11 +83,14 @@ func StartServer(version, commit, branch, date string) {
 	// Keep the VRsMash session alive when automatic refresh is enabled.
 	vrsmash.StartTokenKeepAlive()
 
-	// Torrent and NZB grabs live in memory, so pick up anything a configured
-	// download client is still working on from before this process started, then
-	// start the loop that polls them.
-	tasks.StartGrabPoller()
+	// Torrent and NZB grabs live in memory, so restore the ones from before
+	// this process started, then re-attach to anything a configured download
+	// client is still working on, and finally start the polling loop. Restoring
+	// first matters for clients that cannot store xbvr's ref: those jobs can
+	// only be found again through the saved job id.
+	tasks.LoadGrabHistory()
 	tasks.AdoptOrphanedGrabs()
+	tasks.StartGrabPoller()
 
 	restful.DefaultContainer.EnableContentEncoding(true)
 

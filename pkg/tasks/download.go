@@ -81,6 +81,8 @@ type Download struct {
 	Error        string    `json:"error"`
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at"`
+
+	Mapping MappingInfo `json:"mapping"`
 }
 
 type downloadState struct {
@@ -333,6 +335,9 @@ func StartDownload(scene models.Scene, quality, codec string) (Download, error) 
 	downloads.downloads[key] = state
 	downloads.mu.Unlock()
 
+	// Record the attempt before it starts, so a restart in the middle of it is
+	// visible in the history as an interrupted download rather than not at all.
+	saveDownloadHistory()
 	publishDownload(state)
 
 	// The allowance is about to change, so drop whatever was cached.
@@ -433,6 +438,10 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 	state.snapshot.FinishedAt = time.Now()
 	state.snapshot.Speed = 0
 	state.snapshot.ETA = 0
+	// The transfer is done, but whether the file lands in the library is a
+	// separate step. Record that the mapping result is still pending, then
+	// resolve it after the rescan.
+	state.snapshot.Mapping = MappingInfo{Status: MappingStatusPending, CheckedAt: time.Now()}
 	state.mu.Unlock()
 	publishDownload(state)
 
@@ -446,6 +455,8 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 		log.WithField("task", "download").Infof("Rescanning volumes to link %s", filepath.Base(dest))
 		RescanVolumes(-1)
 	}
+
+	updateDownloadMapping(state, dest)
 }
 
 func updateDownloadProgress(state *downloadState, done, total int64) {
@@ -497,6 +508,13 @@ func publishDownload(state *downloadState) {
 	_ = common.PublishWS(DownloadTopic, map[string]interface{}{
 		"download": snap,
 	})
+
+	// Terminal states are the ones worth keeping across restarts. Writing on
+	// every progress tick would mean a database write per second and per
+	// download, so active progress stays in memory.
+	if terminal {
+		saveDownloadHistory()
+	}
 }
 
 // GetDownloads returns a snapshot of all tracked downloads.
@@ -543,13 +561,21 @@ func CancelDownload(id string) error {
 
 // RemoveDownload forgets a finished download entry.
 func RemoveDownload(id string) {
+	removed := false
+
 	downloads.mu.Lock()
-	defer downloads.mu.Unlock()
 	if state, ok := downloads.downloads[id]; ok {
 		if isActiveStatus(state.pub().Status) {
+			downloads.mu.Unlock()
 			return
 		}
 		delete(downloads.downloads, id)
+		removed = true
+	}
+	downloads.mu.Unlock()
+
+	if removed {
+		saveDownloadHistory()
 	}
 }
 

@@ -64,6 +64,9 @@ func (i GrabResource) WebService() *restful.WebService {
 	ws.Route(ws.POST("/remove").To(i.remove).
 		Metadata(restfulspec.KeyOpenAPITags, tags))
 
+	ws.Route(ws.POST("/remap").To(i.remap).
+		Metadata(restfulspec.KeyOpenAPITags, tags))
+
 	// The route reads no entity, so a bare POST without a Content-Type is a
 	// valid request. Without this go-restful rejects it with 415 and the
 	// Downloads page shows a red "Unsupported Media Type" after Refresh.
@@ -177,6 +180,24 @@ func (i GrabResource) remove(req *restful.Request, resp *restful.Response) {
 	}
 	tasks.RemoveGrab(r.ID)
 	resp.WriteHeaderAndEntity(http.StatusOK, map[string]string{"status": "removed"})
+}
+
+// remap re-runs the file-to-scene matching for an imported grab.
+func (i GrabResource) remap(req *restful.Request, resp *restful.Response) {
+	var r RequestGrabID
+	if err := req.ReadEntity(&r); err != nil {
+		APIError(req, resp, http.StatusBadRequest, err)
+		return
+	}
+	grab, err := tasks.RemapGrab(r.ID)
+	if err != nil {
+		resp.WriteHeaderAndEntity(http.StatusBadRequest, map[string]interface{}{
+			"error": err.Error(),
+			"grab":  grab,
+		})
+		return
+	}
+	resp.WriteHeaderAndEntity(http.StatusOK, grab)
 }
 
 // refresh forces a poll of every download client, so the UI can update without

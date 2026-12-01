@@ -70,50 +70,13 @@ func MatchUnmatchedFiles(db *gorm.DB, tlog *logrus.Entry) int {
 	unmatchedSites := map[string]bool{}
 
 	for i := range files {
-		rel := release.ParseFilename(files[i].Filename)
-		if rel.SiteKey == "" {
-			continue
+		matchedFile, scrapeSites := matchFileByReleaseName(db, &files[i], studios, opts, tlog)
+		if matchedFile {
+			matched++
 		}
-
-		scenes, err := candidateScenesFor(db, rel, studios, opts)
-		if err != nil {
-			tlog.Errorf("Release matching: candidate lookup failed for %s: %s", files[i].Filename, err)
-			continue
+		for _, id := range scrapeSites {
+			unmatchedSites[id] = true
 		}
-		if len(scenes) == 0 {
-			continue
-		}
-
-		candidates := make([]release.SceneCandidate, 0, len(scenes))
-		for j := range scenes {
-			candidates = append(candidates, sceneCandidate(scenes[j]))
-		}
-
-		result := release.Match(rel, candidates, opts)
-		if !result.Matched() {
-			tlog.Debugf("Release matching: %s not matched (%s, best %d)", files[i].Filename, result.Reason, result.Best.Total)
-			if config.Config.ReleaseMatching.AutoScrape {
-				for _, id := range resolveScrapers(rel) {
-					unmatchedSites[id] = true
-				}
-			}
-			continue
-		}
-
-		// Map the winning candidate back to its row.
-		var winner *models.Scene
-		for j := range scenes {
-			if scenes[j].ID == result.Best.ID {
-				winner = &scenes[j]
-				break
-			}
-		}
-		if winner == nil {
-			continue
-		}
-
-		applyReleaseMatch(&files[i], winner, result, tlog)
-		matched++
 	}
 
 	if len(unmatchedSites) > 0 {
@@ -127,10 +90,63 @@ func MatchUnmatchedFiles(db *gorm.DB, tlog *logrus.Entry) int {
 	return matched
 }
 
+// matchFileByReleaseName attempts the release-name pass for a single file. It
+// returns whether the file was attached and, when it was not, the scrapers that
+// could create the missing scene. Keeping it separate lets a mapping re-check
+// run the same matcher for one file instead of the whole library.
+func matchFileByReleaseName(db *gorm.DB, file *models.File, studios []sceneStudio, opts release.MatchOptions, tlog *logrus.Entry) (bool, []string) {
+	rel := release.ParseFilename(file.Filename)
+	if rel.SiteKey == "" {
+		return false, nil
+	}
+
+	scenes, err := candidateScenesFor(db, rel, studios, opts)
+	if err != nil {
+		tlog.Errorf("Release matching: candidate lookup failed for %s: %s", file.Filename, err)
+		return false, nil
+	}
+	if len(scenes) == 0 {
+		return false, nil
+	}
+
+	candidates := make([]release.SceneCandidate, 0, len(scenes))
+	for j := range scenes {
+		candidates = append(candidates, sceneCandidate(scenes[j]))
+	}
+
+	result := release.Match(rel, candidates, opts)
+	if !result.Matched() {
+		tlog.Debugf("Release matching: %s not matched (%s, best %d)", file.Filename, result.Reason, result.Best.Total)
+		if config.Config.ReleaseMatching.AutoScrape {
+			return false, resolveScrapers(rel)
+		}
+		return false, nil
+	}
+
+	// Map the winning candidate back to its row.
+	var winner *models.Scene
+	for j := range scenes {
+		if scenes[j].ID == result.Best.ID {
+			winner = &scenes[j]
+			break
+		}
+	}
+	if winner == nil {
+		return false, nil
+	}
+
+	applyReleaseMatch(db, file, winner, result, tlog)
+	return true, nil
+}
+
+// addMatchAction is a seam for tests; the action log lives in the common
+// database, like Scene.UpdateStatus.
+var addMatchAction = models.AddAction
+
 // applyReleaseMatch records the match on both the file and the scene.
-func applyReleaseMatch(file *models.File, scene *models.Scene, result release.MatchResult, tlog *logrus.Entry) {
+func applyReleaseMatch(db *gorm.DB, file *models.File, scene *models.Scene, result release.MatchResult, tlog *logrus.Entry) {
 	file.SceneID = scene.ID
-	if err := file.Save(); err != nil {
+	if err := models.SaveWithRetry(db, file); err != nil {
 		tlog.Errorf("Release matching: could not save file %s: %s", file.Filename, err)
 		return
 	}
@@ -155,15 +171,15 @@ func applyReleaseMatch(file *models.File, scene *models.Scene, result release.Ma
 		names = append(names, file.Filename)
 		if encoded, err := json.Marshal(names); err == nil {
 			scene.FilenamesArr = string(encoded)
-			if err := scene.Save(); err != nil {
+			if err := models.SaveWithRetry(db, scene); err != nil {
 				tlog.Errorf("Release matching: could not save scene %s: %s", scene.SceneID, err)
 			} else {
-				models.AddAction(scene.SceneID, "match", "filenames_arr", scene.FilenamesArr)
+				addMatchAction(scene.SceneID, "match", "filenames_arr", scene.FilenamesArr)
 			}
 		}
 	}
 
-	scene.UpdateStatus()
+	refreshSceneStatus(scene)
 
 	tlog.Infof("Matched %s to scene %q (%s) by release name: studio %d, date %d, names %d, total %d",
 		file.Filename, scene.Title, scene.SceneID,

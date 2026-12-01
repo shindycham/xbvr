@@ -88,16 +88,19 @@ func withGrabConfig(t *testing.T, mutate func()) {
 	savedConfig := config.Config
 	savedLoader := loadSceneForGrab
 	savedSceneIDLookup := lookupSceneForGrab
+	savedGrabHistoryLoaded := grabHistoryLoaded
 
 	grabStore.mu.Lock()
 	savedGrabs := grabStore.grabs
 	grabStore.grabs = map[string]*grabState{}
 	grabStore.mu.Unlock()
+	grabHistoryLoaded = false
 
 	t.Cleanup(func() {
 		config.Config = savedConfig
 		loadSceneForGrab = savedLoader
 		lookupSceneForGrab = savedSceneIDLookup
+		grabHistoryLoaded = savedGrabHistoryLoaded
 		grabStore.mu.Lock()
 		grabStore.grabs = savedGrabs
 		grabStore.mu.Unlock()
@@ -181,8 +184,17 @@ func noRescan(t *testing.T) *int {
 	t.Helper()
 	calls := new(int)
 	original := rescanAfterImport
-	rescanAfterImport = func() { *calls++ }
+	rescanAfterImport = func() bool { *calls++; return true }
 	t.Cleanup(func() { rescanAfterImport = original })
+
+	// Import now checks the mapping afterwards, which would read the real
+	// library database. Tests have no library, so stub the lookup.
+	originalLookup := lookupFileMapping
+	lookupFileMapping = func(string) MappingInfo {
+		return MappingInfo{Status: MappingStatusUnmapped, Error: "no library in tests"}
+	}
+	t.Cleanup(func() { lookupFileMapping = originalLookup })
+
 	return calls
 }
 

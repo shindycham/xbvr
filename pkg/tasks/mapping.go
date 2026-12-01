@@ -1,0 +1,353 @@
+package tasks
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jinzhu/gorm"
+
+	"github.com/xbapps/xbvr/pkg/config"
+	"github.com/xbapps/xbvr/pkg/models"
+)
+
+// File mapping status
+// -------------------
+//
+// "completed" on the Downloads page only means that the transfer and, for a
+// grab, the import into the library folder finished. A separate step attaches
+// the resulting file to a scene: by recorded filename, by alternate source, by
+// StashDB hash, or by parsing the release name. That step can fail - a release
+// name the matcher does not understand, a studio that has not been scraped yet,
+// or a setting the user has not corrected - and the scene then stays
+// unavailable even though the download is "completed".
+//
+// MappingInfo is persisted with the download and grab snapshots so the UI can
+// say whether the file made it into the library, and offer a re-check after the
+// user changes the matching settings.
+
+const (
+	// MappingStatusPending means the file was just imported and the mapping
+	// result is not known yet.
+	MappingStatusPending = "pending"
+	// MappingStatusChecking is set while a re-check is running.
+	MappingStatusChecking = "checking"
+	// MappingStatusMapped means the file belongs to a scene.
+	MappingStatusMapped = "mapped"
+	// MappingStatusUnmapped means the file exists but no scene was attached.
+	MappingStatusUnmapped = "unmapped"
+)
+
+// MappingInfo is the mapping result for one downloaded or imported file.
+type MappingInfo struct {
+	Status     string `json:"status"`
+	SceneDBID  uint   `json:"scene_db_id,omitempty"`
+	SceneID    string `json:"scene_id,omitempty"`
+	SceneTitle string `json:"scene_title,omitempty"`
+	// SceneAvailable reports whether the mapped scene is actually usable (its
+	// file exists on a mounted volume). A file can be mapped and still not show
+	// up in the library when the volume is not mounted.
+	SceneAvailable bool      `json:"scene_available"`
+	CheckedAt      time.Time `json:"checked_at,omitempty"`
+	Error          string    `json:"error,omitempty"`
+}
+
+// lookupFileMapping reads the current mapping without changing anything. It is
+// a seam so tests can check the history logic without a library database.
+var lookupFileMapping = checkFileMapping
+
+// remapDestination retries the matching for one file. It is a seam for tests.
+var remapDestination = remapFile
+
+// checkFileMapping returns the mapping status of an already indexed file.
+func checkFileMapping(destination string) MappingInfo {
+	info := MappingInfo{Status: MappingStatusUnmapped, CheckedAt: time.Now()}
+	if strings.TrimSpace(destination) == "" {
+		info.Error = "no destination file was recorded"
+		return info
+	}
+
+	db, err := models.GetDB()
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	defer db.Close()
+
+	file, ok := findFileRow(db, destination)
+	if !ok {
+		info.Error = "the file is not indexed in the library yet"
+		return info
+	}
+	return mappingForFile(db, file, info.CheckedAt)
+}
+
+// remapFile retries the matching for a file after the user changed a mapping
+// setting. It indexes the file's volume when the file is not known yet, then
+// runs the same filename and release-name matching a full rescan uses, but only
+// for this file.
+func remapFile(destination string) MappingInfo {
+	info := MappingInfo{Status: MappingStatusUnmapped, CheckedAt: time.Now()}
+	destination = strings.TrimSpace(destination)
+	if destination == "" {
+		info.Error = "no destination file was recorded"
+		return info
+	}
+	if _, err := os.Stat(destination); err != nil {
+		info.Error = "the file is no longer on disk"
+		return info
+	}
+
+	db, err := models.GetDB()
+	if err != nil {
+		info.Error = err.Error()
+		return info
+	}
+	defer db.Close()
+
+	file, ok := findFileRow(db, destination)
+	if !ok {
+		if err := scanVolumeContaining(db, destination); err != nil {
+			info.Error = err.Error()
+			return info
+		}
+		file, ok = findFileRow(db, destination)
+		if !ok {
+			info.Error = "the file is not inside a configured volume"
+			return info
+		}
+	}
+	if file.SceneID != 0 {
+		return mappingForFile(db, file, info.CheckedAt)
+	}
+
+	tlog := log.WithFields(map[string]interface{}{"task": "mapping", "file": filepath.Base(destination)})
+	matched := matchFileByFilename(db, &file, tlog)
+	if !matched && config.Config.ReleaseMatching.Enabled {
+		studios := loadSceneStudios(db)
+		opts := releaseMatchOptions()
+		var scrapeSites []string
+		matched, scrapeSites = matchFileByReleaseName(db, &file, studios, opts, tlog)
+		if !matched && len(scrapeSites) > 0 {
+			scheduleAutoScrape(scrapeSites, tlog)
+			info.Error = "no scene matched yet; a scrape was started, check again in a moment"
+			return info
+		}
+	}
+
+	info = mappingForFile(db, file, info.CheckedAt)
+	if info.Status == MappingStatusUnmapped && info.Error == "" {
+		info.Error = "no scene matched this file"
+	}
+	return info
+}
+
+// remapScanMu serialises the volume scan a re-check may need. The KV lock below
+// also keeps a full rescan out, but two re-checks racing between the check and
+// the lock would still both scan.
+var remapScanMu sync.Mutex
+
+// scanVolumeContaining indexes the volume that contains a file. Only that
+// volume is scanned, which is cheaper than a full library rescan and enough to
+// create the file row the matcher needs.
+func scanVolumeContaining(db *gorm.DB, fullPath string) error {
+	remapScanMu.Lock()
+	defer remapScanMu.Unlock()
+
+	if models.CheckLock("rescan") {
+		return fmt.Errorf("a library scan is already running; try again in a moment")
+	}
+	models.CreateLock("rescan")
+	defer models.RemoveLock("rescan")
+
+	models.CheckVolumes()
+
+	var volumes []models.Volume
+	if err := db.Where("type = ?", "local").Find(&volumes).Error; err != nil {
+		return fmt.Errorf("could not list volumes: %w", err)
+	}
+
+	for _, volume := range volumes {
+		if !pathWithin(volume.Path, fullPath) {
+			continue
+		}
+		if !volume.IsMounted() {
+			return fmt.Errorf("the volume %s is not mounted", volume.Path)
+		}
+		scanLocalVolume(volume, db, log.WithFields(map[string]interface{}{"task": "mapping"}))
+		return nil
+	}
+	return fmt.Errorf("the file is not inside a configured volume")
+}
+
+func pathWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// findFileRow looks up the library row for a full path.
+func findFileRow(db *gorm.DB, fullPath string) (models.File, bool) {
+	var file models.File
+	err := db.Where(&models.File{
+		Path:     filepath.Dir(fullPath),
+		Filename: filepath.Base(fullPath),
+		Type:     "video",
+	}).First(&file).Error
+	if err != nil {
+		return models.File{}, false
+	}
+	return file, true
+}
+
+// mappingForFile turns a file row into the status the UI shows.
+func mappingForFile(db *gorm.DB, file models.File, checkedAt time.Time) MappingInfo {
+	info := MappingInfo{Status: MappingStatusUnmapped, CheckedAt: checkedAt}
+	if file.SceneID == 0 {
+		return info
+	}
+
+	var scene models.Scene
+	if err := db.Select("id, scene_id, title, is_available").First(&scene, file.SceneID).Error; err != nil {
+		info.Error = "the matched scene no longer exists"
+		return info
+	}
+	info = MappingInfo{
+		Status:         MappingStatusMapped,
+		SceneDBID:      scene.ID,
+		SceneID:        scene.SceneID,
+		SceneTitle:     scene.Title,
+		SceneAvailable: scene.IsAvailable,
+		CheckedAt:      checkedAt,
+	}
+	if !scene.IsAvailable {
+		info.Error = "the scene is mapped but not available; check that the file exists on a mounted volume"
+	}
+	return info
+}
+
+// updateDownloadMapping refreshes a completed download's mapping status and
+// publishes the change. The terminal status makes publishDownload persist it.
+func updateDownloadMapping(state *downloadState, destination string) {
+	info := lookupFileMapping(destination)
+
+	state.mu.Lock()
+	if state.snapshot.Mapping.Status == MappingStatusChecking {
+		// A user-triggered re-check is already running and owns the result.
+		state.mu.Unlock()
+		return
+	}
+	state.snapshot.Mapping = info
+	state.mu.Unlock()
+	publishDownload(state)
+}
+
+// updateGrabMapping does the same for an imported grab.
+func updateGrabMapping(state *grabState, destination string) {
+	info := lookupFileMapping(destination)
+
+	state.mu.Lock()
+	if state.snapshot.Mapping.Status == MappingStatusChecking {
+		state.mu.Unlock()
+		return
+	}
+	state.snapshot.Mapping = info
+	state.mu.Unlock()
+	publishGrab(state)
+}
+
+// RemapDownload starts a fresh mapping attempt for a finished download. The
+// work runs in the background: checking one file can scan its volume, and the
+// API request must not block on that.
+func RemapDownload(id string) (Download, error) {
+	downloads.mu.Lock()
+	state, ok := downloads.downloads[id]
+	downloads.mu.Unlock()
+	if !ok {
+		return Download{}, fmt.Errorf("download not found")
+	}
+
+	snap := state.pub()
+	if snap.Status != DownloadStatusCompleted {
+		return snap, fmt.Errorf("mapping can only be checked for a completed download")
+	}
+	if strings.TrimSpace(snap.Destination) == "" {
+		return snap, fmt.Errorf("no destination file was recorded for this download")
+	}
+
+	state.mu.Lock()
+	if state.snapshot.Mapping.Status == MappingStatusChecking {
+		snap = state.snapshot
+		state.mu.Unlock()
+		return snap, nil
+	}
+	state.snapshot.Mapping = MappingInfo{Status: MappingStatusChecking, CheckedAt: time.Now()}
+	snap = state.snapshot
+	state.mu.Unlock()
+	publishDownload(state)
+
+	go func(destination string) {
+		info := remapDestination(destination)
+		state.mu.Lock()
+		state.snapshot.Mapping = info
+		state.mu.Unlock()
+		publishDownload(state)
+	}(snap.Destination)
+
+	return snap, nil
+}
+
+// RemapGrab is the grab counterpart of RemapDownload.
+func RemapGrab(id string) (Grab, error) {
+	grabStore.mu.Lock()
+	state, ok := grabStore.grabs[id]
+	grabStore.mu.Unlock()
+	if !ok {
+		return Grab{}, fmt.Errorf("grab not found")
+	}
+
+	snap := state.pub()
+	if snap.Status != GrabStatusCompleted {
+		return snap, fmt.Errorf("mapping can only be checked for a completed grab")
+	}
+	if strings.TrimSpace(snap.Destination) == "" {
+		return snap, fmt.Errorf("no destination file was recorded for this grab")
+	}
+
+	state.mu.Lock()
+	if state.snapshot.Mapping.Status == MappingStatusChecking {
+		snap = state.snapshot
+		state.mu.Unlock()
+		return snap, nil
+	}
+	state.snapshot.Mapping = MappingInfo{Status: MappingStatusChecking, CheckedAt: time.Now()}
+	snap = state.snapshot
+	state.mu.Unlock()
+	publishGrab(state)
+
+	go func(destination string) {
+		info := remapDestination(destination)
+		state.mu.Lock()
+		state.snapshot.Mapping = info
+		state.mu.Unlock()
+		publishGrab(state)
+	}(snap.Destination)
+
+	return snap, nil
+}
+
+// mappingNeedsRefresh reports whether a persisted mapping status is only a
+// placeholder: an old history entry without one, or a check that a restart
+// interrupted.
+func mappingNeedsRefresh(info MappingInfo) bool {
+	switch info.Status {
+	case "", MappingStatusPending, MappingStatusChecking:
+		return true
+	}
+	return false
+}

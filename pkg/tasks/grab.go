@@ -84,6 +84,8 @@ type Grab struct {
 	Error        string    `json:"error"`
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at"`
+
+	Mapping MappingInfo `json:"mapping"`
 }
 
 // ReleaseCandidate is one indexer search result, parsed and scored against the
@@ -111,6 +113,10 @@ type grabState struct {
 	mu       sync.Mutex
 	snapshot Grab
 	imported bool
+	// missing counts consecutive polls in which the client did not report this
+	// job. It only matters for grabs restored from the database, but a live job
+	// that disappears from its client benefits from the same protection.
+	missing int
 
 	lastPublish time.Time
 }
@@ -419,6 +425,9 @@ func StartSceneGrab(scene models.Scene, candidate ReleaseCandidate) (Grab, error
 		state.mu.Unlock()
 	}
 
+	// Persist the job id before the first poll, otherwise a restart would have
+	// no way to find a job in a client that cannot store xbvr's ref.
+	saveGrabHistory()
 	publishGrab(state)
 	StartGrabPoller()
 
@@ -494,13 +503,21 @@ func CancelGrab(id string) error {
 
 // RemoveGrab forgets a finished grab.
 func RemoveGrab(id string) {
+	removed := false
+
 	grabStore.mu.Lock()
-	defer grabStore.mu.Unlock()
 	if state, ok := grabStore.grabs[id]; ok {
 		if !grabIsTerminal(state.pub().Status) {
+			grabStore.mu.Unlock()
 			return
 		}
 		delete(grabStore.grabs, id)
+		removed = true
+	}
+	grabStore.mu.Unlock()
+
+	if removed {
+		saveGrabHistory()
 	}
 }
 
@@ -569,9 +586,13 @@ func PollGrabs() {
 
 		byRef := map[string]dlclient.Job{}
 		byName := map[string]dlclient.Job{}
+		byID := map[string]dlclient.Job{}
 		for _, job := range jobs {
 			if job.Ref != "" {
 				byRef[job.Ref] = job
+			}
+			if job.ID != "" {
+				byID[job.ID] = job
 			}
 			byName[strings.ToLower(job.Name)] = job
 		}
@@ -579,14 +600,23 @@ func PollGrabs() {
 		for _, state := range states {
 			snapshot := state.pub()
 			job, found := byRef[snapshot.Ref]
+			if !found && snapshot.JobID != "" {
+				// SABnzbd and NZBGet cannot return xbvr's ref, but the job id
+				// saved at grab time still identifies the download.
+				job, found = byID[snapshot.JobID]
+			}
 			if !found {
 				// Transmission 3 has no labels, so name matching is the only
 				// fallback there.
 				job, found = byName[strings.ToLower(snapshot.ReleaseTitle)]
 			}
 			if !found {
+				if noteGrabMissing(state) {
+					setGrabFailure(state, "the download client no longer reports this job")
+				}
 				continue
 			}
+			clearGrabMissing(state)
 			applyJobToGrab(state, job)
 			publishGrab(state)
 
@@ -660,6 +690,8 @@ func importGrab(state *grabState, client dlclient.Client, job dlclient.Job) {
 	state.snapshot.FinishedAt = time.Now()
 	state.snapshot.Speed = 0
 	state.snapshot.ETA = 0
+	// The import is done, but the file still has to be matched to a scene.
+	state.snapshot.Mapping = MappingInfo{Status: MappingStatusPending, CheckedAt: time.Now()}
 	state.mu.Unlock()
 	publishGrab(state)
 
@@ -677,11 +709,12 @@ func importGrab(state *grabState, client dlclient.Client, job dlclient.Job) {
 	}
 
 	rescanAfterImport()
+	updateGrabMapping(state, destination)
 }
 
 // rescanAfterImport is a seam: tests replace it so importing a finished grab can
 // be exercised without a library database.
-var rescanAfterImport = func() { RescanVolumes(-1) }
+var rescanAfterImport = func() bool { return RescanVolumes(-1) }
 
 // grabRefPrefix marks the client-side tags xbvr owns.
 const grabRefPrefix = "xbvr-"
@@ -784,6 +817,9 @@ func AdoptOrphanedGrabs() {
 		}
 
 		if adopted > 0 {
+			// Keep the adopted job across the next restart even if its client
+			// cannot store the ref that made adoption possible this time.
+			saveGrabHistory()
 			log.WithField("task", "grab").Infof("Re-adopted %d unfinished download(s) from %s", adopted, downloadClientDisplayName(cfg))
 		}
 	}
@@ -1044,6 +1080,12 @@ func publishGrab(state *grabState) {
 	state.mu.Unlock()
 
 	_ = common.PublishWS(DownloadTopic, map[string]interface{}{"grab": snapshot})
+
+	// Terminal states are the history. Active progress stays in memory and is
+	// refreshed from the client after a restart.
+	if terminal {
+		saveGrabHistory()
+	}
 }
 
 func setGrabFailure(state *grabState, message string) {

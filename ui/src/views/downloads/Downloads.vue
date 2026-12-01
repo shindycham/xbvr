@@ -67,6 +67,13 @@
               <b-tag v-if="g.client_name" type="is-dark" style="margin-left:0.5em">{{ g.client_name }}</b-tag>
               <b-tag v-if="g.quality || g.resolution" style="margin-left:0.25em">{{ g.quality || (g.resolution + 'p') }} {{ g.codec }}</b-tag>
               <b-tag :type="statusType(g.status)" style="margin-left:0.25em">{{ statusLabel(g.status) }}</b-tag>
+              <b-tag
+                v-if="g.status === 'completed'"
+                :type="mappingType(g.mapping)"
+                :title="mappingTitle(g.mapping)"
+                style="margin-left:0.25em;max-width:24em;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle;">
+                {{ mappingLabel(g.mapping) }}
+              </b-tag>
             </p>
             <p v-if="g.title && g.title !== g.release_title" class="is-size-7 has-text-grey">
               {{ g.title }}<span v-if="g.scene_id"> &middot; {{ g.scene_id }}</span>
@@ -98,11 +105,23 @@
               </template>
               <template v-else-if="g.error">{{ g.error }}</template>
             </p>
+            <p v-if="g.status === 'completed' && g.mapping && g.mapping.error" class="is-size-7 has-text-danger" style="margin-top:0.15em;">
+              {{ g.mapping.error }}
+            </p>
           </div>
 
           <div style="white-space:nowrap;">
             <b-button v-if="isActive(g)" size="is-small" type="is-danger is-light" @click="cancelGrab(g)">{{ $t('Cancel') }}</b-button>
-            <b-button v-else size="is-small" @click="removeGrab(g)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
+            <template v-else>
+              <b-button
+                v-if="g.status === 'completed'"
+                size="is-small"
+                :loading="g.mapping && g.mapping.status === 'checking'"
+                @click="remapGrab(g)">
+                {{ $t('Check mapping') }}
+              </b-button>
+              <b-button size="is-small" @click="removeGrab(g)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
+            </template>
           </div>
         </div>
       </div>
@@ -123,6 +142,13 @@
             <b-tag v-if="d.provider_name" type="is-dark" style="margin-left:0.5em">{{ d.provider_name }}</b-tag>
             <b-tag v-if="d.quality || d.height" style="margin-left:0.25em">{{ d.quality || (d.height + 'p') }} {{ d.codec }}</b-tag>
             <b-tag :type="statusType(d.status)" style="margin-left:0.25em">{{ statusLabel(d.status) }}</b-tag>
+            <b-tag
+              v-if="d.status === 'completed'"
+              :type="mappingType(d.mapping)"
+              :title="mappingTitle(d.mapping)"
+              style="margin-left:0.25em;max-width:24em;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:middle;">
+              {{ mappingLabel(d.mapping) }}
+            </b-tag>
           </p>
 
           <b-progress
@@ -149,11 +175,23 @@
             </template>
             <template v-else-if="d.error">{{ d.error }}</template>
           </p>
+          <p v-if="d.status === 'completed' && d.mapping && d.mapping.error" class="is-size-7 has-text-danger" style="margin-top:0.15em;">
+            {{ d.mapping.error }}
+          </p>
         </div>
 
         <div style="white-space:nowrap;">
           <b-button v-if="isActive(d)" size="is-small" type="is-danger is-light" @click="cancel(d)">{{ $t('Cancel') }}</b-button>
-          <b-button v-else size="is-small" @click="remove(d)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
+          <template v-else>
+            <b-button
+              v-if="d.status === 'completed'"
+              size="is-small"
+              :loading="d.mapping && d.mapping.status === 'checking'"
+              @click="remap(d)">
+              {{ $t('Check mapping') }}
+            </b-button>
+            <b-button size="is-small" @click="remove(d)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
+          </template>
         </div>
       </div>
     </div>
@@ -243,6 +281,36 @@ export default {
     statusLabel (status) {
       return this.$t(status.charAt(0).toUpperCase() + status.slice(1))
     },
+    mappingLabel (mapping) {
+      if (!mapping || !mapping.status) return this.$t('Mapping unknown')
+      switch (mapping.status) {
+        case 'mapped': {
+          const label = mapping.scene_available === false ? this.$t('Mapped (not available)') : this.$t('Mapped')
+          return mapping.scene_title ? label + ': ' + mapping.scene_title : label
+        }
+        case 'unmapped': return this.$t('Not mapped')
+        case 'checking': return this.$t('Checking mapping…')
+        case 'pending': return this.$t('Mapping pending')
+        default: return this.$t('Mapping unknown')
+      }
+    },
+    mappingType (mapping) {
+      if (!mapping || !mapping.status) return 'is-light'
+      switch (mapping.status) {
+        case 'mapped': return mapping.scene_available === false ? 'is-warning' : 'is-success'
+        case 'unmapped': return 'is-danger'
+        case 'checking': return 'is-info'
+        default: return 'is-light'
+      }
+    },
+    mappingTitle (mapping) {
+      if (!mapping) return ''
+      if (mapping.status === 'mapped') {
+        const scene = [mapping.scene_id, mapping.scene_title].filter(Boolean).join(' ')
+        return mapping.scene_available === false ? scene + ' — ' + this.$t('scene is not available') : scene
+      }
+      return mapping.error || ''
+    },
     quotaType (q) {
       if (!q || q.limit <= 0) { return 'is-light' }
       const usedPct = q.used / q.limit
@@ -267,11 +335,17 @@ export default {
     async remove (d) {
       try { await this.$store.dispatch('slrDownloads/remove', d.id) } catch (e) { /* ignore */ }
     },
+    async remap (d) {
+      try { await this.$store.dispatch('slrDownloads/remap', d.id) } catch (e) { /* surfaced via load */ }
+    },
     async cancelGrab (g) {
       try { await this.$store.dispatch('slrDownloads/cancelGrab', g.id) } catch (e) { /* surfaced via loadGrabs */ }
     },
     async removeGrab (g) {
       try { await this.$store.dispatch('slrDownloads/removeGrab', g.id) } catch (e) { /* ignore */ }
+    },
+    async remapGrab (g) {
+      try { await this.$store.dispatch('slrDownloads/remapGrab', g.id) } catch (e) { /* surfaced via loadGrabs */ }
     }
   }
 }

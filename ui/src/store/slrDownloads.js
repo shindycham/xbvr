@@ -85,6 +85,14 @@ const actions = {
     await ky.post('/api/download/remove', { json: { id } })
     await dispatch('load')
   },
+  async remap ({ commit, dispatch }, id) {
+    try {
+      await ky.post('/api/download/remap', { json: { id } })
+      await dispatch('load')
+    } catch (e) {
+      commit('setError', e.message)
+    }
+  },
   async loadGrabs ({ commit }) {
     try {
       const grabs = await ky.get('/api/grab/list').json()
@@ -114,6 +122,14 @@ const actions = {
   async removeGrab ({ commit, dispatch }, id) {
     try {
       await ky.post('/api/grab/remove', { json: { id } })
+      await dispatch('loadGrabs')
+    } catch (e) {
+      commit('setError', e.message)
+    }
+  },
+  async remapGrab ({ commit, dispatch }, id) {
+    try {
+      await ky.post('/api/grab/remap', { json: { id } })
       await dispatch('loadGrabs')
     } catch (e) {
       commit('setError', e.message)
