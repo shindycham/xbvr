@@ -241,5 +241,9 @@
   "Go": "Go",
   "Limit scraping to newest scenes on the website. Turn off if you are missing scenes.": "Limit scraping to newest scenes on the website. Turn off if you are missing scenes.",
   "Highlights this studio in the scene view and includes scenes in the &quot;Has subscription&quot; attribute filter": "Highlights this studio in the scene view and includes scenes in the &quot;Has subscription&quot; attribute filter",
-  "Cookies/Headers":"Cookies/Headers"
+  "Cookies/Headers":"Cookies/Headers",
+  "Open scene": "Open scene",
+  "Opens the details of the matched scene": "Opens the details of the matched scene",
+  "The scene no longer exists": "The scene no longer exists",
+  "Could not open the scene": "Could not open the scene"
 }

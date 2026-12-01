@@ -121,6 +121,14 @@
                 @click="remapGrab(g)">
                 {{ $t('Check scene match') }}
               </b-button>
+              <b-button
+                v-if="canOpenScene(g.mapping)"
+                size="is-small"
+                icon-left="open-in-new"
+                :title="$t('Opens the details of the matched scene')"
+                @click="openScene(g.mapping)">
+                {{ $t('Open scene') }}
+              </b-button>
               <b-button size="is-small" @click="removeGrab(g)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
             </template>
           </div>
@@ -192,6 +200,14 @@
               @click="remap(d)">
               {{ $t('Check scene match') }}
             </b-button>
+            <b-button
+              v-if="canOpenScene(d.mapping)"
+              size="is-small"
+              icon-left="open-in-new"
+              :title="$t('Opens the details of the matched scene')"
+              @click="openScene(d.mapping)">
+              {{ $t('Open scene') }}
+            </b-button>
             <b-button size="is-small" @click="remove(d)"><b-icon pack="mdi" icon="close" size="is-small"/></b-button>
           </template>
         </div>
@@ -201,6 +217,7 @@
 </template>
 
 <script>
+import ky from 'ky'
 import prettyBytes from 'pretty-bytes'
 
 const ACTIVE = ['queued', 'resolving', 'downloading', 'importing']
@@ -354,6 +371,29 @@ export default {
     },
     async remapGrab (g) {
       try { await this.$store.dispatch('slrDownloads/remapGrab', g.id) } catch (e) { /* surfaced via loadGrabs */ }
+    },
+    // The mapping carries both the internal scene id and its database id. The
+    // scene endpoint resolves either, but a purely numeric scene id would be
+    // read as a database id, so prefer the explicit database id when present.
+    canOpenScene (mapping) {
+      return !!mapping && mapping.status === 'mapped' && !!(mapping.scene_db_id || mapping.scene_id)
+    },
+    async openScene (mapping) {
+      if (!this.canOpenScene(mapping)) { return }
+      const ref = mapping.scene_db_id || mapping.scene_id
+      try {
+        const scene = await ky.get('/api/scene/' + encodeURIComponent(ref)).json()
+        if (!scene || !scene.id) {
+          throw new Error(this.$t('The scene no longer exists'))
+        }
+        this.$store.commit('overlay/showDetails', { scene })
+      } catch (e) {
+        this.$buefy.toast.open({
+          message: this.$t('Could not open the scene') + ': ' + e.message,
+          type: 'is-danger',
+          duration: 10000
+        })
+      }
     }
   }
 }
