@@ -195,6 +195,11 @@ func noRescan(t *testing.T) *int {
 	}
 	t.Cleanup(func() { lookupFileMapping = originalLookup })
 
+	// Imports attach the file to the grab's known scene; tests have no DB.
+	originalAttach := attachFileToScene
+	attachFileToScene = func(string, uint) error { return nil }
+	t.Cleanup(func() { attachFileToScene = originalAttach })
+
 	return calls
 }
 

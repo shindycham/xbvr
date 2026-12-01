@@ -451,6 +451,16 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 		"sceneID":  scene.SceneID,
 	}).Infof("Finished downloading %s scene %s to %s", p.Name, scene.Title, dest)
 
+	// The download was started from this scene, so attach the file directly
+	// instead of hoping the release-name matcher rediscovers it.
+	if err := attachFileToScene(dest, scene.ID); err != nil {
+		log.WithFields(map[string]interface{}{
+			"task":  "download",
+			"scene": scene.ID,
+			"file":  filepath.Base(dest),
+		}).Warnf("Could not attach the downloaded file to its scene: %s", err)
+	}
+
 	if p.Rescan() {
 		log.WithField("task", "download").Infof("Rescanning volumes to link %s", filepath.Base(dest))
 		RescanVolumes(-1)

@@ -708,6 +708,17 @@ func importGrab(state *grabState, client dlclient.Client, job dlclient.Job) {
 		cancel()
 	}
 
+	// The grab knows which scene it was started for, so do not rely on the
+	// generic release-name matcher to rediscover it. This makes the scene
+	// available even when the release name does not match anything.
+	if err := attachFileToScene(destination, snapshot.SceneDBID); err != nil {
+		log.WithFields(map[string]interface{}{
+			"task":  "grab",
+			"scene": snapshot.SceneDBID,
+			"file":  filepath.Base(destination),
+		}).Warnf("Could not attach the imported file to its scene: %s", err)
+	}
+
 	rescanAfterImport()
 	updateGrabMapping(state, destination)
 }
