@@ -116,6 +116,28 @@ func naughtyAmericaRequestDelay() time.Duration {
 	return delay
 }
 
+// naughtyAmericaCooldown returns how long the scraper waits before retrying a
+// request that the WAF answered with a challenge. Overridable without a
+// rebuild through the collector config:
+//
+//	{"domain_key": "naughtyamerica-scraper",
+//	 "other": [{"key": "cooldown-ms", "value": "600000"}]}
+func naughtyAmericaCooldown() time.Duration {
+	cooldown := 5 * time.Minute
+	for _, kv := range GetScrapeHttpConfig("naughtyamerica-scraper").Other {
+		if !strings.EqualFold(strings.TrimSpace(kv.Key), "cooldown-ms") {
+			continue
+		}
+		ms, err := strconv.Atoi(strings.TrimSpace(kv.Value))
+		if err != nil || ms < 0 {
+			log.Warnf("naughtyamerica: ignoring invalid cooldown-ms value %q", kv.Value)
+			continue
+		}
+		cooldown = time.Duration(ms) * time.Millisecond
+	}
+	return cooldown
+}
+
 // parseNaughtyAmericaScene reads one scene page. The second return value is
 // false when the page does not carry the start card image that every scene,
 // and only scenes, have - in that case the collector was handed something that
@@ -244,9 +266,14 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 
 	// The WAF challenges individual requests rather than locking the client
 	// out: a challenged listing page is regularly followed by scene pages that
-	// still load. Only a run of challenges means the site has stopped serving
-	// us - walking the remaining listing then just throws requests away.
+	// still load. So a challenge is not fatal - once a few come in a row the
+	// site's rate window is full, and waiting it out is enough. The challenged
+	// request is then repeated, which keeps the pagination chain intact; only
+	// when the retries are exhausted is the scrape given up on.
 	const maxConsecutiveChallenges = 3
+	const maxChallengeRetries = 2
+
+	cooldown := naughtyAmericaCooldown()
 
 	var blocked, challenges int32
 	defer func() {
@@ -266,14 +293,31 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 			return
 		}
 		if atomic.AddInt32(&challenges, 1) < maxConsecutiveChallenges {
-			log.Warnln("naughtyamerica.com answered with an AWS WAF JavaScript challenge (HTTP 202); retrying")
+			log.Warnln("naughtyamerica.com answered with an AWS WAF JavaScript challenge (HTTP 202); carrying on")
 			return
 		}
-		if atomic.CompareAndSwapInt32(&blocked, 0, 1) {
-			log.Error("naughtyamerica.com keeps answering with an AWS WAF JavaScript challenge (HTTP 202) " +
-				"and the scrape cannot continue. Retry later, add the cookies of a browser session " +
-				"to the 'naughtyamerica-scraper' collector config under Options -> Advanced -> " +
-				"Headers/Cookies, or raise its delay-ms value to send requests more slowly.")
+
+		retries := 0
+		if v := r.Ctx.GetAny("na-waf-retries"); v != nil {
+			retries, _ = v.(int)
+		}
+		if retries >= maxChallengeRetries {
+			if atomic.CompareAndSwapInt32(&blocked, 0, 1) {
+				log.Error("naughtyamerica.com keeps answering with an AWS WAF JavaScript challenge (HTTP 202) " +
+					"and the scrape cannot continue. Retry later, add the cookies of a browser session " +
+					"to the 'naughtyamerica-scraper' collector config under Options -> Advanced -> " +
+					"Headers/Cookies, or raise its cooldown-ms value.")
+			}
+			return
+		}
+
+		r.Ctx.Put("na-waf-retries", retries+1)
+		atomic.StoreInt32(&challenges, 0)
+		log.Warnf("naughtyamerica.com is challenging requests (HTTP 202); pausing %s before retrying %s",
+			cooldown, r.Request.URL)
+		time.Sleep(cooldown)
+		if err := r.Request.Retry(); err != nil {
+			log.Debugln("naughtyamerica: retry after challenge failed:", err)
 		}
 	}
 	sceneCollector.OnResponse(watchChallenge)
