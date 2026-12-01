@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jinzhu/gorm"
@@ -110,15 +109,16 @@ func remapFile(destination string) MappingInfo {
 
 	file, ok := findFileRow(db, destination)
 	if !ok {
-		if err := scanVolumeContaining(db, destination); err != nil {
-			info.Error = err.Error()
-			return info
+		// Do not scan a volume here: a check triggered from the Downloads page
+		// must stay quick, and a full volume scan can take minutes. The import
+		// path already runs a rescan; when that was skipped or the folder is not
+		// a configured volume, the user has to fix the volume and rescan.
+		if _, inside := volumeContainingPath(db, destination); !inside {
+			info.Error = "the file is not inside a configured storage volume; change the import folder or add its folder in Options -> Storage"
+		} else {
+			info.Error = "the file is not indexed in the library yet; run a library rescan first"
 		}
-		file, ok = findFileRow(db, destination)
-		if !ok {
-			info.Error = "the file is not inside a configured volume"
-			return info
-		}
+		return info
 	}
 	if file.SceneID != 0 {
 		return mappingForFile(db, file, info.CheckedAt)
@@ -145,42 +145,19 @@ func remapFile(destination string) MappingInfo {
 	return info
 }
 
-// remapScanMu serialises the volume scan a re-check may need. The KV lock below
-// also keeps a full rescan out, but two re-checks racing between the check and
-// the lock would still both scan.
-var remapScanMu sync.Mutex
-
-// scanVolumeContaining indexes the volume that contains a file. Only that
-// volume is scanned, which is cheaper than a full library rescan and enough to
-// create the file row the matcher needs.
-func scanVolumeContaining(db *gorm.DB, fullPath string) error {
-	remapScanMu.Lock()
-	defer remapScanMu.Unlock()
-
-	if models.CheckLock("rescan") {
-		return fmt.Errorf("a library scan is already running; try again in a moment")
-	}
-	models.CreateLock("rescan")
-	defer models.RemoveLock("rescan")
-
-	models.CheckVolumes()
-
+// volumeContainingPath reports whether a path is inside any configured volume.
+// It only reads the volume list; it does not scan anything.
+func volumeContainingPath(db *gorm.DB, fullPath string) (models.Volume, bool) {
 	var volumes []models.Volume
-	if err := db.Where("type = ?", "local").Find(&volumes).Error; err != nil {
-		return fmt.Errorf("could not list volumes: %w", err)
+	if err := db.Find(&volumes).Error; err != nil {
+		return models.Volume{}, false
 	}
-
 	for _, volume := range volumes {
-		if !pathWithin(volume.Path, fullPath) {
-			continue
+		if pathWithin(volume.Path, fullPath) {
+			return volume, true
 		}
-		if !volume.IsMounted() {
-			return fmt.Errorf("the volume %s is not mounted", volume.Path)
-		}
-		scanLocalVolume(volume, db, log.WithFields(map[string]interface{}{"task": "mapping"}))
-		return nil
 	}
-	return fmt.Errorf("the file is not inside a configured volume")
+	return models.Volume{}, false
 }
 
 func pathWithin(root, target string) bool {
@@ -261,6 +238,38 @@ func updateGrabMapping(state *grabState, destination string) {
 	publishGrab(state)
 }
 
+// mappingCheckTimeout bounds a re-check. A check reads from the database and
+// runs the matchers; StashDB and other network lookups already have their own
+// timeouts, but this makes sure a future blocking call cannot leave the UI
+// stuck on "checking" forever.
+const mappingCheckTimeout = 30 * time.Second
+
+// runRemap runs one re-check with a hard deadline.
+func runRemap(destination string) MappingInfo {
+	result := make(chan MappingInfo, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				result <- MappingInfo{
+					Status: MappingStatusUnmapped,
+					Error:  fmt.Sprintf("the mapping check failed: %v", r),
+				}
+			}
+		}()
+		result <- remapDestination(destination)
+	}()
+
+	select {
+	case info := <-result:
+		return info
+	case <-time.After(mappingCheckTimeout):
+		return MappingInfo{
+			Status: MappingStatusUnmapped,
+			Error:  "the mapping check timed out; try again",
+		}
+	}
+}
+
 // RemapDownload starts a fresh mapping attempt for a finished download. The
 // work runs in the background: checking one file can scan its volume, and the
 // API request must not block on that.
@@ -292,7 +301,7 @@ func RemapDownload(id string) (Download, error) {
 	publishDownload(state)
 
 	go func(destination string) {
-		info := remapDestination(destination)
+		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
 		state.mu.Unlock()
@@ -331,7 +340,7 @@ func RemapGrab(id string) (Grab, error) {
 	publishGrab(state)
 
 	go func(destination string) {
-		info := remapDestination(destination)
+		info := runRemap(destination)
 		state.mu.Lock()
 		state.snapshot.Mapping = info
 		state.mu.Unlock()

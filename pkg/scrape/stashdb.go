@@ -833,7 +833,7 @@ func CallStashDb(query string, rawVariables string) []byte {
 	jsonVariables, _ := json.Marshal(variables)
 
 	// Create an HTTP POST request to send the GraphQL query to the endpoint
-	req, err := http.NewRequest("POST", "http://stashdb.org/graphql", bytes.NewBuffer([]byte(fmt.Sprintf(`{"query":%q,"variables":%s}`, query, jsonVariables))))
+	req, err := http.NewRequest("POST", "https://stashdb.org/graphql", bytes.NewBuffer([]byte(fmt.Sprintf(`{"query":%q,"variables":%s}`, query, jsonVariables))))
 	if err != nil {
 		log.Infof("error geting new request in callStashDb %s", err)
 	}
@@ -850,10 +850,13 @@ func CallStashDb(query string, rawVariables string) []byte {
 				return
 			}
 		}()
-		client := &http.Client{}
+		// A StashDB lookup must not stall a mapping check (or a scrape) forever
+		// when stashdb.org is unreachable or slow.
+		client := &http.Client{Timeout: 15 * time.Second}
 		resp, err := client.Do(req)
 		if err != nil {
 			log.Infof("error client.do  in callStashDb %s", err)
+			return nil
 		}
 
 		defer resp.Body.Close()

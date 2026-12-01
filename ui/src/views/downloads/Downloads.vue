@@ -210,6 +210,7 @@ export default {
     return {
       prettyBytes,
       timer: null,
+      grabTimer: null,
       quotaTimer: null
     }
   },
@@ -243,10 +244,15 @@ export default {
     this.refreshAll()
     this.$store.dispatch('slrDownloads/loadGrabs')
     this.timer = setInterval(() => this.$store.dispatch('slrDownloads/load'), 1000)
+    // Grabs are also pushed over the websocket, but that is not available when
+    // only the web port is proxied. Without a poll a finished mapping check can
+    // stay on "checking" forever.
+    this.grabTimer = setInterval(() => this.$store.dispatch('slrDownloads/loadGrabs'), 1000)
     this.quotaTimer = setInterval(() => this.refreshQuotas(false), 60000)
   },
   beforeDestroy () {
     clearInterval(this.timer)
+    clearInterval(this.grabTimer)
     clearInterval(this.quotaTimer)
   },
   methods: {
