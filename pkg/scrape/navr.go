@@ -51,6 +51,11 @@ func newNaughtyAmericaCollector() *colly.Collector {
 	// enforces AllowedDomains on redirects too, and without that host every
 	// visit dies with "Forbidden domain" before a single page is fetched.
 	c.AllowedDomains = append(c.AllowedDomains, naughtyAmericaTrackingHost)
+	// No response cache. The cache is shared between all collectors, so the
+	// second collector's warm-up would be replayed from the first one's cached
+	// response - without Set-Cookie, which leaves that collector without the
+	// session cookies and turns every scene request into a bounce to /porn.
+	c.CacheDir = ""
 	return c
 }
 
