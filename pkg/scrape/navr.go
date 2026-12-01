@@ -1,9 +1,13 @@
 package scrape
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/gocolly/colly/v2"
 	"github.com/mozillazg/go-slugify"
@@ -12,120 +16,249 @@ import (
 	"github.com/xbapps/xbvr/pkg/models"
 )
 
+const (
+	naughtyAmericaHost         = "www.naughtyamerica.com"
+	naughtyAmericaTrackingHost = "natour.naughtyamerica.com"
+
+	naughtyAmericaVRURL      = "https://www.naughtyamerica.com/vr-porn"
+	naughtyAmericaLandingURL = "https://www.naughtyamerica.com/porn"
+
+	// The tour pagination renders its arrows as SVG icons. The "next" arrow is
+	// the only one that is not a double arrow, so it can be told apart from the
+	// "last page" link even though both carry rel="next".
+	naughtyAmericaPaginationSelector = `ul[class=pagination] li a:has(svg.fa.fa-angle-right)`
+
+	// Only VR tiles carry the vr-scene-item class. The general /porn listing
+	// uses the same contain-img link without it, so requiring the class keeps
+	// 2D scenes out if a session ever lands on the general catalogue.
+	naughtyAmericaSceneItemSelector = `div[class=site-list] div[class=scene-item] a.contain-img.vr-scene-item`
+)
+
+// naughtyAmericaFilenames are the download suffixes the VR scenes use. The
+// 3D/stereo ones are confirmed by the heresphere trailer API, which serves the
+// same base name with _180x180_3dh, _vrdesktophd and _180_sbs.
+var naughtyAmericaFilenames = []string{
+	"_180x180_3dh.mp4", "_smartphonevr60.mp4", "_smartphonevr30.mp4",
+	"_vrdesktopsd.mp4", "_vrdesktophd.mp4", "_180_sbs.mp4",
+	"_6kvr264.mp4", "_6kvr265.mp4", "_8kvr265.mp4",
+}
+
+// newNaughtyAmericaCollector builds a collector that tolerates the NATS
+// tracking redirect every first visit of a session is answered with.
+func newNaughtyAmericaCollector() *colly.Collector {
+	c := createCollector(naughtyAmericaHost)
+	// The session bounce redirects through the NATS tracking host. Colly
+	// enforces AllowedDomains on redirects too, and without that host every
+	// visit dies with "Forbidden domain" before a single page is fetched.
+	c.AllowedDomains = append(c.AllowedDomains, naughtyAmericaTrackingHost)
+	return c
+}
+
+// warmUpNaughtyAmericaSession spends the session bounce.
+//
+// The first request of a session is answered with a 302 chain through
+// natour.naughtyamerica.com that only exists to plant cookies, and the chain
+// ends on the general /porn page no matter which URL was requested. Spending it
+// on /porn keeps that landing page away from the collectors that expect the VR
+// listing, and - because each collector has its own cookie jar - both
+// collectors have to spend it once before they ask for the pages they want.
+func warmUpNaughtyAmericaSession(c *colly.Collector) {
+	if err := c.Visit(naughtyAmericaLandingURL); err != nil {
+		log.Debugln("naughtyamerica: session warm-up failed:", err)
+	}
+}
+
+// isNaughtyAmericaChallenge reports whether the response is the AWS WAF
+// JavaScript challenge instead of page content.
+//
+// naughtyamerica.com begins answering automated clients with HTTP 202 once a
+// client sends too many requests in a short time. The body is empty or the
+// challenge page, and colly cannot solve it, so a scrape that does not notice
+// this silently ingests nothing. The x-amzn-waf-action header alone is not
+// enough: the WAF stamps it onto ordinary 200 responses (robots.txt, for one),
+// and treating those as blocked would skip the site's last-update marker after
+// a perfectly good scrape.
+func isNaughtyAmericaChallenge(r *colly.Response) bool {
+	if r == nil {
+		return false
+	}
+	if r.StatusCode == http.StatusAccepted {
+		return true
+	}
+	return len(r.Body) > 0 && bytes.Contains(r.Body, []byte("awsWafCookieDomainList"))
+}
+
+// parseNaughtyAmericaScene reads one scene page. The second return value is
+// false when the page does not carry the start card image that every scene,
+// and only scenes, have - in that case the collector was handed something that
+// is not a scene page and must not be reported as one.
+func parseNaughtyAmericaScene(e *colly.HTMLElement, scraperID string, siteID string) (models.ScrapedScene, bool) {
+	sc := models.ScrapedScene{}
+	sc.ScraperID = scraperID
+	sc.SceneType = "VR"
+	sc.Studio = "NaughtyAmerica"
+	sc.Site = siteID
+	sc.Title = ""
+	sc.HomepageURL = strings.Split(e.Request.URL.String(), "?")[0]
+	sc.MembersUrl = strings.Replace(sc.HomepageURL, "https://www.naughtyamerica.com/", "https://members.naughtyamerica.com/", 1)
+
+	// Scene ID - get from URL
+	tmp := strings.Split(sc.HomepageURL, "-")
+	sc.SiteID = tmp[len(tmp)-1]
+	sc.SceneID = slugify.Slugify(sc.Site) + "-" + sc.SiteID
+
+	// Title
+	sc.Title = strings.TrimSpace(e.ChildText(`div.scene-info a.site-title`)) + " - " + strings.TrimSpace(e.ChildText(`div.scene-info h1.scene-title`))
+
+	// Date
+	e.ForEach(`div.date-tags span.entry-date`, func(id int, e *colly.HTMLElement) {
+		tmpDate, _ := goment.New(e.Text, "MMM DD, YYYY")
+		sc.Released = tmpDate.Format("YYYY-MM-DD")
+	})
+
+	// Duration
+	e.ForEach(`div.date-tags div.duration`, func(id int, e *colly.HTMLElement) {
+		r := strings.NewReplacer("|", "", "min", "")
+		tmpDuration, err := strconv.Atoi(strings.TrimSpace(r.Replace(e.Text)))
+		if err == nil {
+			sc.Duration = tmpDuration
+		}
+	})
+
+	// trailer details
+	sc.TrailerType = "heresphere"
+	params := models.TrailerScrape{SceneUrl: "https://api.naughtyapi.com/heresphere/" + sc.SiteID}
+	strParams, _ := json.Marshal(params)
+	sc.TrailerSrc = string(strParams)
+
+	// Filenames & Covers
+	// The image path carries the site and scene codes that the download files
+	// are named after: /scenes/<site>/<scene>/scene/... The three selectors are
+	// the start card of the current page and the two older video elements, kept
+	// for scenes that were not migrated yet.
+	base := strings.Split(strings.Replace(e.ChildAttr(`img.start-card.desktop-only`, "data-srcset"), "//", "", -1), "/")
+	if len(base) < 10 {
+		base = strings.Split(strings.Replace(e.ChildAttr(`dl8-video`, "poster"), "//", "", -1), "/")
+		if len(base) < 10 {
+			base = strings.Split(strings.Replace(e.ChildAttr(`div.contain-start-card a#vr-player img`, "src"), "//", "", -1), "/")
+			if len(base) < 10 {
+				return sc, false
+			}
+		}
+	}
+
+	baseName := base[5] + base[6]
+	defaultBaseName := "nam" + base[6]
+
+	for i := range naughtyAmericaFilenames {
+		sc.Filenames = append(sc.Filenames, baseName+naughtyAmericaFilenames[i], defaultBaseName+naughtyAmericaFilenames[i])
+	}
+
+	base[8] = "horizontal"
+	base[9] = "1182x777c.jpg"
+	sc.Covers = append(sc.Covers, "https://"+strings.Join(base, "/"))
+
+	base[8] = "vertical"
+	base[9] = "1182x1788c.jpg"
+	sc.Covers = append(sc.Covers, "https://"+strings.Join(base, "/"))
+
+	// Synopsis
+	e.ForEach(`div.synopsis`, func(id int, e *colly.HTMLElement) {
+		synopsis := strings.Replace(e.Text, "Synopsis", "", -1)
+		sc.Synopsis = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(synopsis), ":"))
+	})
+
+	// Tags
+	e.ForEach(`div.categories a.cat-tag`, func(id int, e *colly.HTMLElement) {
+		sc.Tags = append(sc.Tags, e.Text)
+	})
+
+	// Cast
+	sc.ActorDetails = make(map[string]models.ActorDetails)
+	e.ForEach(`a.scene-title`, func(id int, e *colly.HTMLElement) {
+		sc.Cast = append(sc.Cast, strings.TrimSpace(e.Text))
+		sc.ActorDetails[strings.TrimSpace(e.Text)] = models.ActorDetails{Source: sc.ScraperID + " scrape", ProfileUrl: strings.SplitN(e.Request.AbsoluteURL(e.Attr("href")), "?", 2)[0]}
+	})
+
+	return sc, true
+}
+
 func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string, out chan<- models.ScrapedScene, singleSceneURL string, singeScrapeAdditionalInfo string, limitScraping bool) error {
 	defer wg.Done()
 	scraperID := "naughtyamericavr"
 	siteID := "NaughtyAmerica VR"
 	logScrapeStart(scraperID, siteID)
 
-	sceneCollector := createCollector("www.naughtyamerica.com")
-	siteCollector := createCollector("www.naughtyamerica.com")
+	sceneCollector := newNaughtyAmericaCollector()
+	siteCollector := newNaughtyAmericaCollector()
+
+	// The tour sits behind an AWS WAF that starts answering a client with a
+	// JavaScript challenge after a burst of requests, and a first full scrape
+	// is well over a thousand requests. Unless a rate limit is configured for
+	// the site, keep the request rate down to something a person browsing the
+	// catalogue would produce.
+	if GetRateLimiter(naughtyAmericaHost) == nil {
+		for _, c := range []*colly.Collector{sceneCollector, siteCollector} {
+			if err := c.Limit(&colly.LimitRule{
+				DomainGlob:  "*",
+				Delay:       2 * time.Second,
+				RandomDelay: time.Second,
+			}); err != nil {
+				log.Debugln("naughtyamerica: could not set request delay:", err)
+			}
+		}
+	}
+
+	var blocked int32
+	defer func() {
+		// A blocked scrape has no updates to report, so do not move the site's
+		// last-update marker forward.
+		if atomic.LoadInt32(&blocked) == 0 && updateSite {
+			updateSiteLastUpdate(scraperID)
+		}
+		logScrapeFinished(scraperID, siteID)
+	}()
+
+	watchChallenge := func(r *colly.Response) {
+		if !isNaughtyAmericaChallenge(r) {
+			return
+		}
+		if atomic.CompareAndSwapInt32(&blocked, 0, 1) {
+			log.Error("naughtyamerica.com answered with an AWS WAF JavaScript challenge (HTTP 202) " +
+				"and the scrape cannot continue. Retry later, or add the cookies of a browser " +
+				"session (including aws-waf-token) to the 'naughtyamerica-scraper' collector " +
+				"config under Options -> Advanced -> Headers/Cookies.")
+		}
+	}
+	sceneCollector.OnResponse(watchChallenge)
+	siteCollector.OnResponse(watchChallenge)
 
 	sceneCollector.OnHTML(`html`, func(e *colly.HTMLElement) {
-		sc := models.ScrapedScene{}
-		sc.ScraperID = scraperID
-		sc.SceneType = "VR"
-		sc.Studio = "NaughtyAmerica"
-		sc.Site = siteID
-		sc.Title = ""
-		sc.HomepageURL = strings.Split(e.Request.URL.String(), "?")[0]
-		sc.MembersUrl = strings.Replace(sc.HomepageURL, "https://www.naughtyamerica.com/", "https://members.naughtyamerica.com/", 1)
-
-		// Scene ID - get from URL
-		tmp := strings.Split(sc.HomepageURL, "-")
-		sc.SiteID = tmp[len(tmp)-1]
-		sc.SceneID = slugify.Slugify(sc.Site) + "-" + sc.SiteID
-
-		// Title
-		sc.Title = strings.TrimSpace(e.ChildText(`div.scene-info a.site-title`)) + " - " + strings.TrimSpace(e.ChildText(`div.scene-info h1.scene-title`))
-
-		// Date
-		e.ForEach(`div.date-tags span.entry-date`, func(id int, e *colly.HTMLElement) {
-			tmpDate, _ := goment.New(e.Text, "MMM DD, YYYY")
-			sc.Released = tmpDate.Format("YYYY-MM-DD")
-		})
-
-		// Duration
-		e.ForEach(`div.date-tags div.duration`, func(id int, e *colly.HTMLElement) {
-			r := strings.NewReplacer("|", "", "min", "")
-			tmpDuration, err := strconv.Atoi(strings.TrimSpace(r.Replace(e.Text)))
-			if err == nil {
-				sc.Duration = tmpDuration
-			}
-		})
-
-		// trailer details
-		sc.TrailerType = "heresphere"
-		params := models.TrailerScrape{SceneUrl: "https://api.naughtyapi.com/heresphere/" + sc.SiteID}
-		strParams, _ := json.Marshal(params)
-		sc.TrailerSrc = string(strParams)
-
-		// Filenames & Covers
-		// Three different video elements possible to deliver cover image and base filename
-
-		base := strings.Split(strings.Replace(e.ChildAttr(`img.start-card.desktop-only`, "data-srcset"), "//", "", -1), "/")
-		if len(base) < 7 {
-			base = strings.Split(strings.Replace(e.ChildAttr(`dl8-video`, "poster"), "//", "", -1), "/")
-			if len(base) < 7 {
-				base = strings.Split(strings.Replace(e.ChildAttr(`div.contain-start-card a#vr-player img`, "src"), "//", "", -1), "/")
-				if len(base) < 7 {
-					return
-				}
-			}
+		// The session warm-up and any redirected landing page is not a scene.
+		if !strings.Contains(e.Request.URL.Path, "/scene/") {
+			return
 		}
-
-		baseName := base[5] + base[6]
-		defaultBaseName := "nam" + base[6]
-
-		filenames := []string{"_180x180_3dh.mp4", "_smartphonevr60.mp4", "_smartphonevr30.mp4", "_vrdesktopsd.mp4", "_vrdesktophd.mp4", "_180_sbs.mp4", "_6kvr264.mp4", "_6kvr265.mp4", "_8kvr265.mp4"}
-
-		for i := range filenames {
-			sc.Filenames = append(sc.Filenames, baseName+filenames[i], defaultBaseName+filenames[i])
+		sc, ok := parseNaughtyAmericaScene(e, scraperID, siteID)
+		if !ok {
+			return
 		}
-
-		base[8] = "horizontal"
-		base[9] = "1182x777c.jpg"
-		sc.Covers = append(sc.Covers, "https://"+strings.Join(base, "/"))
-
-		base[8] = "vertical"
-		base[9] = "1182x1788c.jpg"
-		sc.Covers = append(sc.Covers, "https://"+strings.Join(base, "/"))
-
-		// Gallery
-		e.ForEach(`div.contain-scene-images.desktop-only a.thumbnail`, func(id int, e *colly.HTMLElement) {
-			if id > 0 {
-				sc.Gallery = append(sc.Gallery, strings.Replace(e.Request.AbsoluteURL(e.Attr("href")), "dynamic", "", -1))
-			}
-		})
-
-		// Synopsis
-		e.ForEach(`div.synopsis`, func(id int, e *colly.HTMLElement) {
-			sc.Synopsis = strings.TrimSpace(strings.Replace(e.Text, "Synopsis", "", -1))
-		})
-
-		// Tags
-		e.ForEach(`div.categories a.cat-tag`, func(id int, e *colly.HTMLElement) {
-			sc.Tags = append(sc.Tags, e.Text)
-		})
-
-		// Cast
-		sc.ActorDetails = make(map[string]models.ActorDetails)
-		e.ForEach(`a.scene-title`, func(id int, e *colly.HTMLElement) {
-			sc.Cast = append(sc.Cast, strings.TrimSpace(e.Text))
-			sc.ActorDetails[strings.TrimSpace(e.Text)] = models.ActorDetails{Source: sc.ScraperID + " scrape", ProfileUrl: strings.SplitN(e.Request.AbsoluteURL(e.Attr("href")), "?", 2)[0]}
-		})
-
 		out <- sc
 	})
 
-	siteCollector.OnHTML(`ul[class=pagination] li a:has(i.fa.fa-angle-right)`, func(e *colly.HTMLElement) {
-		if !limitScraping {
-			pageURL := e.Request.AbsoluteURL(e.Attr("href"))
-			siteCollector.Visit(pageURL)
+	siteCollector.OnHTML(naughtyAmericaPaginationSelector, func(e *colly.HTMLElement) {
+		if limitScraping {
+			return
 		}
+		pageURL := e.Request.AbsoluteURL(e.Attr("href"))
+		// A session that was bounced to the general catalogue offers /porn
+		// pagination; never walk that with this scraper.
+		if !strings.Contains(pageURL, "/vr-porn") {
+			return
+		}
+		siteCollector.Visit(pageURL)
 	})
 
-	siteCollector.OnHTML(`div[class=site-list] div[class=scene-item] a.contain-img`, func(e *colly.HTMLElement) {
+	siteCollector.OnHTML(naughtyAmericaSceneItemSelector, func(e *colly.HTMLElement) {
 		sceneURL := strings.Split(e.Request.AbsoluteURL(e.Attr("href")), "?")[0]
 
 		// If scene exist in database, there's no need to scrape
@@ -135,15 +268,14 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 	})
 
 	if singleSceneURL != "" {
+		warmUpNaughtyAmericaSession(sceneCollector)
 		sceneCollector.Visit(singleSceneURL)
 	} else {
-		siteCollector.Visit("https://www.naughtyamerica.com/vr-porn")
+		warmUpNaughtyAmericaSession(siteCollector)
+		warmUpNaughtyAmericaSession(sceneCollector)
+		siteCollector.Visit(naughtyAmericaVRURL)
 	}
 
-	if updateSite {
-		updateSiteLastUpdate(scraperID)
-	}
-	logScrapeFinished(scraperID, siteID)
 	return nil
 }
 
