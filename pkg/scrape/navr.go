@@ -93,6 +93,29 @@ func isNaughtyAmericaChallenge(r *colly.Response) bool {
 	return len(r.Body) > 0 && bytes.Contains(r.Body, []byte("awsWafCookieDomainList"))
 }
 
+// naughtyAmericaRequestDelay returns the pause between requests. The default
+// is deliberately conservative because the tour is guarded by an AWS WAF that
+// challenges clients once it has seen enough requests in a short window. The
+// value can be overridden without a rebuild through the collector config:
+//
+//	{"domain_key": "naughtyamerica-scraper",
+//	 "other": [{"key": "delay-ms", "value": "8000"}]}
+func naughtyAmericaRequestDelay() time.Duration {
+	delay := 2 * time.Second
+	for _, kv := range GetScrapeHttpConfig("naughtyamerica-scraper").Other {
+		if !strings.EqualFold(strings.TrimSpace(kv.Key), "delay-ms") {
+			continue
+		}
+		ms, err := strconv.Atoi(strings.TrimSpace(kv.Value))
+		if err != nil || ms < 0 {
+			log.Warnf("naughtyamerica: ignoring invalid delay-ms value %q", kv.Value)
+			continue
+		}
+		delay = time.Duration(ms) * time.Millisecond
+	}
+	return delay
+}
+
 // parseNaughtyAmericaScene reads one scene page. The second return value is
 // false when the page does not carry the start card image that every scene,
 // and only scenes, have - in that case the collector was handed something that
@@ -198,23 +221,34 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 	siteCollector := newNaughtyAmericaCollector()
 
 	// The tour sits behind an AWS WAF that starts answering a client with a
-	// JavaScript challenge after a burst of requests, and a first full scrape
-	// is well over a thousand requests. Unless a rate limit is configured for
-	// the site, keep the request rate down to something a person browsing the
-	// catalogue would produce.
+	// JavaScript challenge once it has seen enough requests in a short window,
+	// and a first full scrape is well over a thousand requests. Unless a rate
+	// limit is configured for the site, pace the requests; the pace is
+	// tuneable without a rebuild through the collector config, because the
+	// right value depends on how aggressively the WAF is configured:
+	//
+	//   {"other": [{"key": "delay-ms", "value": "8000"}]}
+	//
 	if GetRateLimiter(naughtyAmericaHost) == nil {
+		delay := naughtyAmericaRequestDelay()
 		for _, c := range []*colly.Collector{sceneCollector, siteCollector} {
 			if err := c.Limit(&colly.LimitRule{
 				DomainGlob:  "*",
-				Delay:       2 * time.Second,
-				RandomDelay: time.Second,
+				Delay:       delay,
+				RandomDelay: delay / 2,
 			}); err != nil {
 				log.Debugln("naughtyamerica: could not set request delay:", err)
 			}
 		}
 	}
 
-	var blocked int32
+	// The WAF challenges individual requests rather than locking the client
+	// out: a challenged listing page is regularly followed by scene pages that
+	// still load. Only a run of challenges means the site has stopped serving
+	// us - walking the remaining listing then just throws requests away.
+	const maxConsecutiveChallenges = 3
+
+	var blocked, challenges int32
 	defer func() {
 		// A blocked scrape has no updates to report, so do not move the site's
 		// last-update marker forward.
@@ -226,17 +260,44 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 
 	watchChallenge := func(r *colly.Response) {
 		if !isNaughtyAmericaChallenge(r) {
+			if r.StatusCode == http.StatusOK {
+				atomic.StoreInt32(&challenges, 0)
+			}
+			return
+		}
+		if atomic.AddInt32(&challenges, 1) < maxConsecutiveChallenges {
+			log.Warnln("naughtyamerica.com answered with an AWS WAF JavaScript challenge (HTTP 202); retrying")
 			return
 		}
 		if atomic.CompareAndSwapInt32(&blocked, 0, 1) {
-			log.Error("naughtyamerica.com answered with an AWS WAF JavaScript challenge (HTTP 202) " +
-				"and the scrape cannot continue. Retry later, or add the cookies of a browser " +
-				"session (including aws-waf-token) to the 'naughtyamerica-scraper' collector " +
-				"config under Options -> Advanced -> Headers/Cookies.")
+			log.Error("naughtyamerica.com keeps answering with an AWS WAF JavaScript challenge (HTTP 202) " +
+				"and the scrape cannot continue. Retry later, add the cookies of a browser session " +
+				"to the 'naughtyamerica-scraper' collector config under Options -> Advanced -> " +
+				"Headers/Cookies, or raise its delay-ms value to send requests more slowly.")
 		}
 	}
 	sceneCollector.OnResponse(watchChallenge)
 	siteCollector.OnResponse(watchChallenge)
+
+	// Register the scene handler before the pagination handler on purpose:
+	// colly runs the callbacks of one response in registration order, so this
+	// scrapes a page's scenes before it asks for the next page. The other
+	// order produced bursts of back-to-back listing requests, which is what
+	// trips the WAF.
+	siteCollector.OnHTML(naughtyAmericaSceneItemSelector, func(e *colly.HTMLElement) {
+		// Once the WAF has challenged us, further scene pages cannot be read.
+		// Stop walking the listing instead of asking a blocking site another
+		// thousand times; a new scrape with fresh cookies starts over.
+		if atomic.LoadInt32(&blocked) != 0 {
+			return
+		}
+		sceneURL := strings.Split(e.Request.AbsoluteURL(e.Attr("href")), "?")[0]
+
+		// If scene exist in database, there's no need to scrape
+		if !funk.ContainsString(knownScenes, sceneURL) {
+			sceneCollector.Visit(sceneURL)
+		}
+	})
 
 	sceneCollector.OnHTML(`html`, func(e *colly.HTMLElement) {
 		// The session warm-up and any redirected landing page is not a scene.
@@ -261,21 +322,6 @@ func NaughtyAmericaVR(wg *models.ScrapeWG, updateSite bool, knownScenes []string
 			return
 		}
 		siteCollector.Visit(pageURL)
-	})
-
-	siteCollector.OnHTML(naughtyAmericaSceneItemSelector, func(e *colly.HTMLElement) {
-		// Once the WAF has challenged us, further scene pages cannot be read.
-		// Stop walking the listing instead of asking a blocking site another
-		// thousand times; a new scrape with fresh cookies starts over.
-		if atomic.LoadInt32(&blocked) != 0 {
-			return
-		}
-		sceneURL := strings.Split(e.Request.AbsoluteURL(e.Attr("href")), "?")[0]
-
-		// If scene exist in database, there's no need to scrape
-		if !funk.ContainsString(knownScenes, sceneURL) {
-			sceneCollector.Visit(sceneURL)
-		}
 	})
 
 	if singleSceneURL != "" {
