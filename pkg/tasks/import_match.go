@@ -15,6 +15,9 @@ import (
 // attachFileToScene is a seam so tests can avoid the library database.
 var attachFileToScene = attachImportedFileToScene
 
+// attachScriptToScene is the same seam for script files.
+var attachScriptToScene = attachImportedScriptToScene
+
 // attachImportedFileToScene attaches a file xbvr just downloaded or imported to
 // the scene the user picked. The generic rescan tries to identify a scene from
 // the filename or release name, but a grab already knows the scene: the user
@@ -35,8 +38,29 @@ func attachImportedFileToScene(destination string, sceneDBID uint) error {
 	return attachFileToSceneWithDB(db, destination, sceneDBID)
 }
 
+// attachImportedScriptToScene attaches a script file the same way, as type
+// "script" so the player and heatmap pick it up.
+func attachImportedScriptToScene(destination string, sceneDBID uint) error {
+	destination = strings.TrimSpace(destination)
+	if destination == "" || sceneDBID == 0 {
+		return nil
+	}
+
+	db, err := models.GetDB()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	return attachFileWithDB(db, destination, sceneDBID, "script")
+}
+
 // attachFileToSceneWithDB is the testable form of attachImportedFileToScene.
 func attachFileToSceneWithDB(db *gorm.DB, destination string, sceneDBID uint) error {
+	return attachFileWithDB(db, destination, sceneDBID, "video")
+}
+
+func attachFileWithDB(db *gorm.DB, destination string, sceneDBID uint, fileType string) error {
 	if sceneDBID == 0 {
 		return nil
 	}
@@ -60,7 +84,7 @@ func attachFileToSceneWithDB(db *gorm.DB, destination string, sceneDBID uint) er
 			return fmt.Errorf("the imported file %q is outside the configured storage folders", filepath.Base(destination))
 		}
 		var err error
-		file, err = findOrCreateFile(db, destination, "video", volume.ID)
+		file, err = findOrCreateFile(db, destination, fileType, volume.ID)
 		if err != nil {
 			return err
 		}

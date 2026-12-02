@@ -39,6 +39,12 @@
         </b-switch>
       </b-field>
 
+      <b-field :message="$t('BlowVR offers a toy script (funscript) for many scenes. Save it next to the video so players can use it.')">
+        <b-switch v-model="settings.downloadToyScripts" type="is-dark">
+          {{ $t('Also download the toy script when available') }}
+        </b-switch>
+      </b-field>
+
       <b-field :label="$t('Simultaneous downloads')"
         :message="$t('How many downloads run at once. Additional downloads wait in the queue shown on the Downloads page.')">
         <b-input v-model.number="settings.concurrentDownloads" type="number" min="1" max="10" expanded></b-input>
@@ -77,7 +83,8 @@ export default {
         cookieConfigKey: 'blowvr.com-downloader',
         useFirefoxCookies: true,
         concurrentDownloads: 1,
-        rescanAfterDownload: true
+        rescanAfterDownload: true,
+        downloadToyScripts: true
       }
     }
   },

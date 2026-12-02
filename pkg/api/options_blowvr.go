@@ -29,6 +29,7 @@ func (i ConfigResource) saveOptionsBlowVRDownloader(req *restful.Request, resp *
 	config.Config.BlowVRDownloader.UseFirefoxCookies = r.UseFirefoxCookies
 	config.Config.BlowVRDownloader.ConcurrentDownloads = r.ConcurrentDownloads
 	config.Config.BlowVRDownloader.RescanAfterDownload = r.RescanAfterDownload
+	config.Config.BlowVRDownloader.DownloadToyScripts = r.DownloadToyScripts
 	config.SaveConfig()
 
 	resp.WriteHeaderAndEntity(http.StatusOK, config.Config.BlowVRDownloader)

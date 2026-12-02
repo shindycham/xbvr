@@ -144,6 +144,7 @@ type ObjectConfig struct {
 		UseFirefoxCookies   bool   `default:"true" json:"useFirefoxCookies"`
 		ConcurrentDownloads int    `default:"1" json:"concurrentDownloads"`
 		RescanAfterDownload bool   `default:"true" json:"rescanAfterDownload"`
+		DownloadToyScripts  bool   `default:"true" json:"downloadToyScripts"`
 	} `json:"blowvrDownloader"`
 	VRPornDownloader struct {
 		Enabled             bool   `default:"true" json:"enabled"`

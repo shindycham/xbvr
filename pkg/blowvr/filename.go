@@ -112,6 +112,16 @@ func knownFilename(scene models.Scene, quality string) string {
 	return anyMP4
 }
 
+// shortName returns the underscore spelling of the scene slug used in the
+// site's filenames, falling back to the scene ID.
+func shortName(scene models.Scene) string {
+	slug, err := SceneSlug(scene)
+	if err != nil || slug == "" {
+		slug = scene.SceneID
+	}
+	return sanitizeName(strings.ReplaceAll(slug, "-", "_"))
+}
+
 // ExpectedFilename returns the name xbvr should save this scene under. The
 // scraper records the same names, so a finished download links to its scene on
 // the rescan without relying on the release-name matcher.
@@ -119,10 +129,34 @@ func ExpectedFilename(scene models.Scene, quality string) string {
 	if name := knownFilename(scene, quality); name != "" {
 		return name
 	}
+	return fmt.Sprintf("BLOWVR_%s_%s.mp4", shortName(scene), qualityKey(quality))
+}
+
+// ToyScriptURL is the site's fixed location for the scene's toy script. The
+// file is public; scenes without toy support answer with 404.
+func ToyScriptURL(scene models.Scene) (string, error) {
 	slug, err := SceneSlug(scene)
-	if err != nil || slug == "" {
-		slug = scene.SceneID
+	if err != nil {
+		return "", err
 	}
 	short := sanitizeName(strings.ReplaceAll(slug, "-", "_"))
-	return fmt.Sprintf("BLOWVR_%s_%s.mp4", short, qualityKey(quality))
+	return fmt.Sprintf("%s/%s/MISC/BLOWVR_%s_toy.funscript", scriptBase, "blowvr_"+short, short), nil
+}
+
+// ExpectedScriptFilename is the name xbvr saves the toy script under. It is
+// recorded by the scraper, so a rescan links it to the scene by filename.
+func ExpectedScriptFilename(scene models.Scene) string {
+	return fmt.Sprintf("BLOWVR_%s_toy.funscript", shortName(scene))
+}
+
+// ScriptFilenames lists the names a scene's toy script may have on disk.
+func ScriptFilenames(short string) []string {
+	short = sanitizeName(strings.ReplaceAll(short, "-", "_"))
+	if short == "" {
+		return nil
+	}
+	return []string{
+		"BLOWVR_" + short + "_toy.funscript",
+		"BlowVR_" + short + "_toy.funscript",
+	}
 }

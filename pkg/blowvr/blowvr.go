@@ -54,6 +54,10 @@ const (
 // siteBase is a variable so tests can point the account check at a local server.
 var siteBase = "https://blowvr.com"
 
+// scriptBase hosts the toy scripts; a variable so tests can point it at a
+// local server.
+var scriptBase = "https://mov.blowvr.com"
+
 // apiBase and jarFn are variables so tests can point the provider at a local
 // server and a fixed cookie jar.
 var (

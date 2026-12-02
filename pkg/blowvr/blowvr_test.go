@@ -3,6 +3,7 @@ package blowvr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,15 +17,16 @@ import (
 func withBlowVRTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(handler)
-	origAPI, origSite, origJar := apiBase, siteBase, jarFn
+	origAPI, origSite, origJar, origScript := apiBase, siteBase, jarFn, scriptBase
 	apiBase = srv.URL
 	siteBase = srv.URL
+	scriptBase = srv.URL
 	jarFn = func() (map[string]string, error) {
 		return map[string]string{"session": "abc", "XSRF-TOKEN": "token%3D1"}, nil
 	}
 	t.Cleanup(func() {
 		srv.Close()
-		apiBase, siteBase, jarFn = origAPI, origSite, origJar
+		apiBase, siteBase, jarFn, scriptBase = origAPI, origSite, origJar, origScript
 	})
 	return srv
 }
@@ -230,6 +232,57 @@ func TestGetRenditionsFallsBackToScenePage(t *testing.T) {
 	}
 	if !strings.Contains(pageCookie, "session=abc") {
 		t.Errorf("page request did not carry the session cookie: %q", pageCookie)
+	}
+}
+
+func TestToyScriptLocation(t *testing.T) {
+	srv := withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	scene := models.Scene{SceneURL: "https://blowvr.com/video/some-scene/"}
+
+	got, err := ToyScriptURL(scene)
+	if err != nil {
+		t.Fatalf("ToyScriptURL: %v", err)
+	}
+	want := srv.URL + "/blowvr_some_scene/MISC/BLOWVR_some_scene_toy.funscript"
+	if got != want {
+		t.Errorf("ToyScriptURL = %q, want %q", got, want)
+	}
+	if name := ExpectedScriptFilename(scene); name != "BLOWVR_some_scene_toy.funscript" {
+		t.Errorf("ExpectedScriptFilename = %q", name)
+	}
+	names := ScriptFilenames("some-scene")
+	if len(names) != 2 || names[0] != "BLOWVR_some_scene_toy.funscript" {
+		t.Errorf("ScriptFilenames = %#v", names)
+	}
+}
+
+func TestDownloadScript(t *testing.T) {
+	withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing.funscript" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write([]byte(`{"actions":[]}`))
+	})
+
+	dest := filepath.Join(t.TempDir(), "out.funscript")
+	done, err := DownloadScript(context.Background(), siteBase+"/toy.funscript", dest, func(int64, int64) {})
+	if err != nil {
+		t.Fatalf("DownloadScript: %v", err)
+	}
+	if done != int64(len(`{"actions":[]}`)) {
+		t.Errorf("wrote %d bytes", done)
+	}
+	if raw, err := os.ReadFile(dest); err != nil || string(raw) != `{"actions":[]}` {
+		t.Fatalf("file contents = %q, %v", raw, err)
+	}
+
+	if _, err := DownloadScript(context.Background(), siteBase+"/missing.funscript", filepath.Join(t.TempDir(), "x.funscript"), func(int64, int64) {}); !errors.Is(err, ErrNoScript) {
+		t.Errorf("missing script err = %v, want ErrNoScript", err)
 	}
 }
 

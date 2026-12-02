@@ -99,6 +99,7 @@ type RequestSaveOptionsBlowVRDownloader struct {
 	UseFirefoxCookies   bool   `json:"useFirefoxCookies"`
 	ConcurrentDownloads int    `json:"concurrentDownloads"`
 	RescanAfterDownload bool   `json:"rescanAfterDownload"`
+	DownloadToyScripts  bool   `json:"downloadToyScripts"`
 }
 
 type RequestSaveOptionsVRPornDownloader struct {

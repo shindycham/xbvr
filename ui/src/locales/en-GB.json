@@ -49,6 +49,8 @@
   "Data": "Data",
   "Download now": "Download now",
   "Download from a direct URL": "Download from a direct URL",
+  "Also download the toy script when available": "Also download the toy script when available",
+  "BlowVR offers a toy script (funscript) for many scenes. Save it next to the video so players can use it.": "BlowVR offers a toy script (funscript) for many scenes. Save it next to the video so players can use it.",
   "If no qualities appear, copy a video URL from the network tab of the developer console and paste it here.": "If no qualities appear, copy a video URL from the network tab of the developer console and paste it here.",
   "Trial accounts cannot use the site's download button. The downloader reads the signed URLs from the scene page instead; if that ever fails, paste a URL from the developer console into the download dialog.": "Trial accounts cannot use the site's download button. The downloader reads the signed URLs from the scene page instead; if that ever fails, paste a URL from the developer console into the download dialog.",
   "The collector config (Options -> Advanced) that holds your blowvr.com cookies. Any logged-in session cookie works.": "The collector config (Options -> Advanced) that holds your blowvr.com cookies. Any logged-in session cookie works.",

@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -124,11 +125,17 @@ type downloadProvider struct {
 	Filename       func(models.Scene, string, string) string
 	Download       func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error)
 	DownloadDirect func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error)
-	Dir            func() string
-	Enabled        func() bool
-	PreferredCodec func() string
-	Concurrent     func() int
-	Rescan         func() bool
+	// ScriptURL and ScriptFilename describe an optional extra file (a toy
+	// script) that is fetched after a successful download.
+	ScriptURL          func(models.Scene) (string, error)
+	ScriptFilename     func(models.Scene) string
+	DownloadScript     func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error)
+	DownloadToyScripts func() bool
+	Dir                func() string
+	Enabled            func() bool
+	PreferredCodec     func() string
+	Concurrent         func() int
+	Rescan             func() bool
 	// InvalidateQuota drops any cached allowance for this provider. A finished
 	// download changes the count, and a cached one would report the old figure.
 	InvalidateQuota func()
@@ -299,6 +306,12 @@ func init() {
 		},
 		Download:       blowvr.DownloadFile,
 		DownloadDirect: blowvr.DownloadFileDirect,
+		ScriptURL:      blowvr.ToyScriptURL,
+		ScriptFilename: blowvr.ExpectedScriptFilename,
+		DownloadScript: blowvr.DownloadScript,
+		DownloadToyScripts: func() bool {
+			return config.Config.BlowVRDownloader.DownloadToyScripts
+		},
 		Dir:            blowvrDownloadDir,
 		Enabled:        func() bool { return config.Config.BlowVRDownloader.Enabled },
 		PreferredCodec: func() string { return "h264" },
@@ -591,12 +604,57 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 		}).Warnf("Could not attach the downloaded file to its scene: %s", err)
 	}
 
+	downloadToyScript(ctx, scene, dir, p)
+
 	if p.Rescan() {
 		log.WithField("task", "download").Infof("Rescanning volumes to link %s", filepath.Base(dest))
 		RescanVolumes(-1)
 	}
 
 	updateDownloadMapping(state, dest)
+}
+
+// downloadToyScript fetches the provider's optional script file after a
+// successful video download and attaches it to the same scene. A missing
+// script is a normal outcome, not a download failure.
+func downloadToyScript(ctx context.Context, scene models.Scene, dir string, p *downloadProvider) {
+	if p.ScriptURL == nil || p.ScriptFilename == nil || p.DownloadScript == nil {
+		return
+	}
+	if p.DownloadToyScripts != nil && !p.DownloadToyScripts() {
+		return
+	}
+	scriptURL, err := p.ScriptURL(scene)
+	if err != nil || scriptURL == "" {
+		return
+	}
+
+	dest := filepath.Join(dir, p.ScriptFilename(scene))
+	log.WithFields(map[string]interface{}{
+		"task":     "download",
+		"provider": p.ID,
+		"sceneID":  scene.SceneID,
+	}).Infof("Downloading %s toy script for scene %s", p.Name, scene.Title)
+
+	if _, err := p.DownloadScript(ctx, scriptURL, dest, func(int64, int64) {}); err != nil {
+		if errors.Is(err, blowvr.ErrNoScript) {
+			return
+		}
+		log.WithFields(map[string]interface{}{
+			"task":     "download",
+			"provider": p.ID,
+			"sceneID":  scene.SceneID,
+		}).Warnf("Could not download the toy script: %s", err)
+		return
+	}
+
+	if err := attachScriptToScene(dest, scene.ID); err != nil {
+		log.WithFields(map[string]interface{}{
+			"task":  "download",
+			"scene": scene.ID,
+			"file":  filepath.Base(dest),
+		}).Warnf("Could not attach the toy script to its scene: %s", err)
+	}
 }
 
 func updateDownloadProgress(state *downloadState, done, total int64) {

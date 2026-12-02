@@ -48,6 +48,7 @@ const blowvrTestItem = `{
   "videoFiles": [{"qualityKey": "8K_180x180_3dh", "fileSize": 3761996014}],
   "videoSettings": {"duration": 752, "videoShortName": "an_example_scene", "downloadsQuality": ["4K_180x180_3dh"]},
   "videoPlayerSources": {"full": [], "trailer": []},
+  "hasToyScript": true,
   "videoPreviewPoster": "https://mov.blowvr.com/example/MISC/preview_250p.mp4"
 }`
 
@@ -116,6 +117,7 @@ func TestBuildBlowVRScene(t *testing.T) {
 		"BLOWVR_an_example_scene_4K_180x180_3dh.mp4",
 		"BLOWVR_an_example_scene_8K_180x180_3dh.mp4",
 		"BlowVR_an_example_scene_UHD_3dv.mp4",
+		"BLOWVR_an_example_scene_toy.funscript",
 	}
 	for _, want := range wantNames {
 		found := false
@@ -127,6 +129,20 @@ func TestBuildBlowVRScene(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("Filenames is missing %q", want)
+		}
+	}
+}
+
+func TestBuildBlowVRSceneWithoutToyScript(t *testing.T) {
+	raw := strings.Replace(blowvrTestItem, `"hasToyScript": true`, `"hasToyScript": false`, 1)
+	item := parseTestItem(t, raw)
+	sc, ok := buildBlowVRScene("an-example-scene", item)
+	if !ok {
+		t.Fatal("buildBlowVRScene rejected the item")
+	}
+	for _, name := range sc.Filenames {
+		if strings.Contains(name, "_toy.funscript") {
+			t.Errorf("Filenames has %q for a scene without a toy script", name)
 		}
 	}
 }

@@ -1,10 +1,14 @@
 package tasks
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/xbapps/xbvr/pkg/config"
+	"github.com/xbapps/xbvr/pkg/downloadfile"
 	"github.com/xbapps/xbvr/pkg/models"
 )
 
@@ -87,6 +91,60 @@ func TestStartDownloadDerivesQualityFromManualURL(t *testing.T) {
 	}
 	if !strings.Contains(d.ID, ":url:8K:h264") {
 		t.Errorf("download id = %q, want it keyed by the manual URL quality", d.ID)
+	}
+}
+
+func TestDownloadToyScriptAttachesScript(t *testing.T) {
+	origAttach := attachScriptToScene
+	var attached string
+	attachScriptToScene = func(dest string, sceneID uint) error {
+		attached = dest
+		return nil
+	}
+	t.Cleanup(func() { attachScriptToScene = origAttach })
+
+	dir := t.TempDir()
+	scene := models.Scene{ID: 1, SceneID: "blowvr-x"}
+	p := &downloadProvider{
+		ID:                 "blowvr",
+		Name:               "BlowVR",
+		DownloadToyScripts: func() bool { return true },
+		ScriptURL:          func(models.Scene) (string, error) { return "https://cdn/x.funscript", nil },
+		ScriptFilename:     func(models.Scene) string { return "BLOWVR_x_toy.funscript" },
+		DownloadScript: func(_ context.Context, _, dest string, _ downloadfile.ProgressFunc) (int64, error) {
+			if err := os.WriteFile(dest, []byte(`{"actions":[]}`), 0o644); err != nil {
+				return 0, err
+			}
+			return 12, nil
+		},
+	}
+
+	downloadToyScript(context.Background(), scene, dir, p)
+
+	want := filepath.Join(dir, "BLOWVR_x_toy.funscript")
+	if attached != want {
+		t.Fatalf("attached = %q, want %q", attached, want)
+	}
+	if raw, err := os.ReadFile(want); err != nil || string(raw) != `{"actions":[]}` {
+		t.Fatalf("script contents = %q, %v", raw, err)
+	}
+}
+
+func TestDownloadToyScriptRespectsTheSwitch(t *testing.T) {
+	origAttach := attachScriptToScene
+	attached := false
+	attachScriptToScene = func(string, uint) error { attached = true; return nil }
+	t.Cleanup(func() { attachScriptToScene = origAttach })
+
+	p := &downloadProvider{
+		DownloadToyScripts: func() bool { return false },
+		ScriptURL:          func(models.Scene) (string, error) { return "https://cdn/x.funscript", nil },
+		ScriptFilename:     func(models.Scene) string { return "x.funscript" },
+		DownloadScript:     func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error) { return 1, nil },
+	}
+	downloadToyScript(context.Background(), models.Scene{ID: 1}, t.TempDir(), p)
+	if attached {
+		t.Error("a script was attached although the switch is off")
 	}
 }
 

@@ -76,6 +76,7 @@ type blowvrItem struct {
 		VideoShortName   string   `json:"videoShortName"`
 		DownloadsQuality []string `json:"downloadsQuality"`
 	} `json:"videoSettings"`
+	HasToyScript       bool `json:"hasToyScript"`
 	VideoPlayerSources struct {
 		Full    []blowvrSource `json:"full"`
 		Trailer []blowvrSource `json:"trailer"`
@@ -244,6 +245,9 @@ func buildBlowVRScene(slug string, item blowvrItem) (models.ScrapedScene, bool) 
 		qualities = append(qualities, f.QualityKey)
 	}
 	sc.Filenames = blowvr.Filenames(short, qualities)
+	if item.HasToyScript {
+		sc.Filenames = append(sc.Filenames, blowvr.ScriptFilenames(short)...)
+	}
 
 	if len(item.VideoPlayerSources.Trailer) > 0 {
 		var trailer models.VideoSourceResponse
