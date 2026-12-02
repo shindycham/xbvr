@@ -71,6 +71,27 @@
           </div>
         </div>
       </div>
+
+      <div v-if="isBlowVR" style="margin-top:1em;border-top:1px solid rgba(128,128,128,0.25);padding-top:1em;">
+        <p style="margin-bottom:0.25em;"><strong>{{ $t('Download from a direct URL') }}</strong></p>
+        <p class="is-size-7" style="margin-bottom:0.5em;">
+          {{ $t('If no qualities appear, copy a video URL from the network tab of the developer console and paste it here.') }}
+        </p>
+        <div class="field has-addons">
+          <div class="control is-expanded">
+            <b-input
+              v-model="manualURL"
+              placeholder="https://...mp4"
+              :disabled="isActive"
+              @keyup.native.enter="startManual" />
+          </div>
+          <div class="control">
+            <b-button type="is-primary" :disabled="!manualURL.trim() || isActive" @click="startManual">
+              {{ $t('Download') }}
+            </b-button>
+          </div>
+        </div>
+      </div>
     </section>
 
     <footer class="modal-card-foot">
@@ -97,6 +118,7 @@ export default {
       error: '',
       renditions: [],
       download: null,
+      manualURL: '',
       pollTimer: null
     }
   },
@@ -111,6 +133,12 @@ export default {
     },
     isActive () {
       return this.download != null && ['resolving', 'queued', 'downloading'].includes(this.download.status)
+    },
+    isBlowVR () {
+      const scene = this.scene || {}
+      const url = (scene.scene_url || '').toLowerCase()
+      const id = (scene.scene_id || '').toLowerCase()
+      return url.includes('blowvr.com') || id.startsWith('blowvr-')
     },
     statusType () {
       if (!this.download) { return 'is-info' }
@@ -158,6 +186,21 @@ export default {
         this.download = await ky.post('/api/download/start', {
           json: { scene_id: this.scene.id, quality: rendition.quality, codec: rendition.codec }
         }).json()
+      } catch (e) {
+        const body = await this.readErrorBody(e)
+        if (body && body.download) { this.download = body.download }
+        this.error = (body && body.error) || e.message
+      }
+    },
+    async startManual () {
+      const url = this.manualURL.trim()
+      if (!url) { return }
+      this.error = ''
+      try {
+        this.download = await ky.post('/api/download/start', {
+          json: { scene_id: this.scene.id, url }
+        }).json()
+        this.manualURL = ''
       } catch (e) {
         const body = await this.readErrorBody(e)
         if (body && body.download) { this.download = body.download }

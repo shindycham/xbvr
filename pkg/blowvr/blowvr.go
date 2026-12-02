@@ -3,19 +3,22 @@
 //
 // The site is part of the VRBangers network and shares its JSON content API.
 // Public scene metadata comes from content.blowvr.com without credentials, but
-// the download links in that payload are only filled in for a logged-in,
-// subscribed session. xbvr therefore reads the user's blowvr.com cookies - from
-// a collector config (Options -> Advanced) or a local Firefox profile - and
-// asks the site for the same download list its own download button uses:
+// the download links in that payload are only filled in for a paid session.
+// xbvr therefore reads the user's blowvr.com cookies - from a collector config
+// (Options -> Advanced) or a local Firefox profile:
 //
 //	GET  https://content.blowvr.com/api/content/v1/videos/{slug}
+//	GET  https://blowvr.com/video/{slug}/          (trial fallback)
 //	POST https://blowvr.com/api/account/download?url={file}
 //	GET  {file}
 //
+// Trial accounts get no download list from the API, so the same signed links
+// are read out of the logged-in scene page, where the site's own player finds
+// them. A URL the user copies from the browser can also be downloaded directly.
+//
 // The POST mirrors the site's own can-download check: it enforces the daily
-// limit and is the step that rejects trial accounts. Skipping it would either
-// be blocked by the CDN or quietly bypass the limit the site sets, so it is
-// always sent before the transfer.
+// limit and is the step that rejects trial accounts. It is still sent, but a
+// refusal no longer aborts the transfer: the signed URL works either way.
 package blowvr
 
 import (
@@ -338,10 +341,102 @@ func GetRenditions(scene models.Scene) ([]Rendition, error) {
 		out = renditionsFrom(item.VideoPlayerSources.Full, sizes)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("blowvr returned no download links for %q. Open blowvr.com in your browser and log in; trial accounts can stream but not download. Then update the cookies in Options -> BlowVR Downloader", slug)
+		// The content API omits the download list for trial sessions, but the
+		// logged-in scene page embeds it in its Nuxt payload. Read the page as
+		// a last resort so trial users get the qualities automatically.
+		if raw, err := fetchScenePage(slug); err == nil {
+			out = renditionsFromPage(raw, slug, sizes)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("blowvr returned no download links for %q. Open blowvr.com in your browser and log in, then update the cookies in Options -> BlowVR Downloader. Trial accounts can stream but not download: copy a video URL from the browser's developer console and paste it into the download dialog", slug)
 	}
 
 	return out, nil
+}
+
+// fetchScenePage downloads the public scene page. With the session cookies it
+// carries the same signed download list the site's own player uses.
+func fetchScenePage(slug string) ([]byte, error) {
+	req, err := newAPIRequest(http.MethodGet, siteBase+"/video/"+url.PathEscape(slug)+"/")
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("blowvr returned HTTP %d for the scene page", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+}
+
+var pageVideoURLRE = regexp.MustCompile(`https?://[^"'\s\\<>]+`)
+
+// renditionsFromPage pulls the signed MP4 URLs out of the page's Nuxt payload.
+// The payload escapes slashes and ampersands as \u002F and \u0026, so they are
+// decoded first. Trailer and preview files are skipped; only the full videos
+// that carry the scene slug and a known quality survive.
+func renditionsFromPage(raw []byte, slug string, sizes map[string]int64) []Rendition {
+	text := strings.NewReplacer(
+		// The Nuxt payload is JSON inside a script, so an escape may arrive
+		// with a doubled backslash; plain HTML attributes use a single one.
+		`\\u002F`, "/", `\\u002f`, "/",
+		`\\u0026`, "&", `\\u003D`, "=", `\\u003d`, "=",
+		`\u002F`, "/", `\u002f`, "/",
+		`\u0026`, "&", `\u003D`, "=", `\u003d`, "=",
+		`\/`, "/",
+	).Replace(string(raw))
+
+	slug = strings.ToLower(slug)
+	slugUnderscore := strings.ReplaceAll(slug, "-", "_")
+	var out []Rendition
+	seen := map[string]bool{}
+	for _, u := range pageVideoURLRE.FindAllString(text, -1) {
+		if !strings.Contains(u, ".mp4?") && !strings.Contains(u, ".mp4") {
+			continue
+		}
+		lowerURL := strings.ToLower(u)
+		if (!strings.Contains(lowerURL, slug) && !strings.Contains(lowerURL, slugUnderscore)) ||
+			strings.Contains(lowerURL, "_trailer_") {
+			continue
+		}
+		quality := QualityFromURL(u)
+		if quality == "" {
+			continue
+		}
+		key := strings.ToLower(quality)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		out = append(out, Rendition{
+			Provider: "blowvr",
+			Codec:    "h264",
+			Quality:  quality,
+			Height:   HeightFromQuality(quality),
+			Size:     sizeForQuality(sizes, quality),
+			URL:      u,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Height > out[j].Height })
+	return out
+}
+
+// sizeForQuality finds the file size the API reported for a quality label
+// ("8K") in the quality-keyed map ("8K_180x180_3dh").
+func sizeForQuality(sizes map[string]int64, quality string) int64 {
+	prefix := strings.ToLower(quality) + "_"
+	for key, size := range sizes {
+		if strings.HasPrefix(strings.ToLower(key), prefix) {
+			return size
+		}
+	}
+	return 0
 }
 
 // findDownloadList looks for any array field under data.item whose name reads
@@ -427,6 +522,32 @@ func QualityLabel(q string) string {
 		q = q[:i]
 	}
 	return strings.ToUpper(q)
+}
+
+var qualityInURLRE = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(8k|6k|5k|4k|3k|2k|uhd|hq|hd)(?:[^a-z0-9]|$)`)
+
+// QualityFromURL guesses the quality label from a video URL copied out of the
+// browser's developer console. It returns "" when the URL carries no known
+// quality, in which case the caller should use a neutral label.
+func QualityFromURL(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	path := parsed.Path
+	if unescaped, err := url.PathUnescape(path); err == nil {
+		path = unescaped
+	}
+
+	best := ""
+	bestHeight := -1
+	for _, match := range qualityInURLRE.FindAllStringSubmatch(path, -1) {
+		label := QualityLabel(match[1])
+		if height := HeightFromQuality(label); height > bestHeight {
+			best, bestHeight = label, height
+		}
+	}
+	return best
 }
 
 // HeightFromQuality maps the site's quality labels to a per-eye height used by

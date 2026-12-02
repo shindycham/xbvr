@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -122,6 +123,7 @@ type downloadProvider struct {
 	Quota          func(force bool) (DownloadQuotaInfo, error)
 	Filename       func(models.Scene, string, string) string
 	Download       func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error)
+	DownloadDirect func(context.Context, string, string, downloadfile.ProgressFunc) (int64, error)
 	Dir            func() string
 	Enabled        func() bool
 	PreferredCodec func() string
@@ -296,6 +298,7 @@ func init() {
 			return blowvr.ExpectedFilename(scene, quality)
 		},
 		Download:       blowvr.DownloadFile,
+		DownloadDirect: blowvr.DownloadFileDirect,
 		Dir:            blowvrDownloadDir,
 		Enabled:        func() bool { return config.Config.BlowVRDownloader.Enabled },
 		PreferredCodec: func() string { return "h264" },
@@ -368,8 +371,10 @@ func GetDownloadQuota(providerID string, force bool) (DownloadQuotaInfo, error) 
 }
 
 // StartDownload validates the request, registers the download and returns
-// immediately while the transfer runs in the background.
-func StartDownload(scene models.Scene, quality, codec string) (Download, error) {
+// immediately while the transfer runs in the background. A non-empty manualURL
+// is a video URL the user copied from the browser (e.g. for a trial account);
+// it is used as-is and skips the provider's rendition lookup.
+func StartDownload(scene models.Scene, quality, codec, manualURL string) (Download, error) {
 	p := providerForScene(scene)
 	if p == nil {
 		return Download{}, fmt.Errorf("no downloader supports this scene")
@@ -381,6 +386,24 @@ func StartDownload(scene models.Scene, quality, codec string) (Download, error) 
 	if dir == "" {
 		return Download{}, fmt.Errorf("no %s download folder configured; set one in Options -> Downloads", p.Name)
 	}
+
+	manualURL = strings.TrimSpace(manualURL)
+	if manualURL != "" {
+		parsed, err := url.ParseRequestURI(manualURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return Download{}, fmt.Errorf("the video URL is not a valid http(s) link")
+		}
+		if p.DownloadDirect == nil {
+			return Download{}, fmt.Errorf("%s downloads do not support a direct URL", p.Name)
+		}
+		if quality == "" {
+			quality = blowvr.QualityFromURL(manualURL)
+		}
+		if quality == "" {
+			quality = "manual"
+		}
+	}
+
 	if codec == "" {
 		codec = p.PreferredCodec()
 	}
@@ -389,6 +412,9 @@ func StartDownload(scene models.Scene, quality, codec string) (Download, error) 
 	key := fmt.Sprintf("%s:%d:%s:%s", p.ID, scene.ID, quality, codec)
 	if quality == "" {
 		key = fmt.Sprintf("%s:%d:best:%s", p.ID, scene.ID, codec)
+	}
+	if manualURL != "" {
+		key = fmt.Sprintf("%s:%d:url:%s:%s", p.ID, scene.ID, quality, codec)
 	}
 
 	downloads.mu.Lock()
@@ -427,11 +453,11 @@ func StartDownload(scene models.Scene, quality, codec string) (Download, error) 
 	// The allowance is about to change, so drop whatever was cached.
 	invalidateProviderQuota(p)
 
-	go runDownload(ctx, state, scene, quality, codec, dir, p)
+	go runDownload(ctx, state, scene, quality, codec, dir, p, manualURL)
 	return state.pub(), nil
 }
 
-func runDownload(ctx context.Context, state *downloadState, scene models.Scene, quality, codec, dir string, p *downloadProvider) {
+func runDownload(ctx context.Context, state *downloadState, scene models.Scene, quality, codec, dir string, p *downloadProvider, manualURL string) {
 	// Whatever the outcome, the cached allowance is no longer trustworthy: a
 	// successful download decrements it, and a failed one may still have.
 	defer invalidateProviderQuota(p)
@@ -460,16 +486,31 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 	state.mu.Unlock()
 	publishDownload(state)
 
-	renditions, err := p.Renditions(scene)
-	if err != nil {
-		setDownloadFailure(state, err.Error())
-		return
-	}
+	var chosen DownloadRendition
+	if manualURL != "" {
+		// The user supplied the file URL directly, so there is nothing to look
+		// up. The account check is skipped as well: trial accounts can stream
+		// and copy the signed CDN URL from the developer console, but the
+		// site's can-download endpoint rejects them.
+		chosen = DownloadRendition{
+			Provider: p.ID,
+			Codec:    codec,
+			Quality:  quality,
+			Height:   blowvr.HeightFromQuality(quality),
+			URL:      manualURL,
+		}
+	} else {
+		renditions, err := p.Renditions(scene)
+		if err != nil {
+			setDownloadFailure(state, err.Error())
+			return
+		}
 
-	chosen, err := selectRendition(renditions, codec, quality)
-	if err != nil {
-		setDownloadFailure(state, err.Error())
-		return
+		chosen, err = selectRendition(renditions, codec, quality)
+		if err != nil {
+			setDownloadFailure(state, err.Error())
+			return
+		}
 	}
 
 	dest := filepath.Join(dir, p.Filename(scene, chosen.Quality, chosen.Codec))
@@ -493,7 +534,12 @@ func runDownload(ctx context.Context, state *downloadState, scene models.Scene, 
 		"codec":    chosen.Codec,
 	}).Infof("Downloading %s scene %s (%s %s)", p.Name, scene.Title, chosen.Quality, chosen.Codec)
 
-	done, err := p.Download(ctx, chosen.URL, dest, func(done, total int64) {
+	downloadFn := p.Download
+	if manualURL != "" && p.DownloadDirect != nil {
+		downloadFn = p.DownloadDirect
+	}
+
+	done, err := downloadFn(ctx, chosen.URL, dest, func(done, total int64) {
 		updateDownloadProgress(state, done, total)
 	})
 	if err != nil {

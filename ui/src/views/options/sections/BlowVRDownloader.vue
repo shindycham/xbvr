@@ -8,6 +8,7 @@
       <p>
         {{ $t('Download full-length videos from blowvr.com for scenes already in your library.') }}
         {{ $t('Scenes scraped from BlowVR show a download button in the scene list.') }}
+        {{ $t('Trial accounts cannot use the site\'s download button. The downloader reads the signed URLs from the scene page instead; if that ever fails, paste a URL from the developer console into the download dialog.') }}
       </p>
 
       <b-field>
@@ -22,7 +23,7 @@
       </b-field>
 
       <b-field :label="$t('Cookie config key')"
-        :message="$t('The collector config (Options -> Advanced) that holds your blowvr.com cookies. Any logged-in session cookie works; the account also needs download permission.')">
+        :message="$t('The collector config (Options -> Advanced) that holds your blowvr.com cookies. Any logged-in session cookie works.')">
         <b-input v-model="settings.cookieConfigKey" placeholder="blowvr.com-downloader" expanded></b-input>
       </b-field>
 

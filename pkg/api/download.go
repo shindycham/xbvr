@@ -21,6 +21,9 @@ type RequestDownloadStart struct {
 	SceneID uint   `json:"scene_id"`
 	Quality string `json:"quality"`
 	Codec   string `json:"codec"`
+	// URL is an optional direct video link copied from the browser. It skips
+	// the provider's rendition lookup and account check (trial accounts).
+	URL string `json:"url"`
 }
 
 type RequestDownloadID struct {
@@ -172,7 +175,7 @@ func (i DownloadResource) start(req *restful.Request, resp *restful.Response) {
 		return
 	}
 
-	download, err := tasks.StartDownload(scene, r.Quality, r.Codec)
+	download, err := tasks.StartDownload(scene, r.Quality, r.Codec, r.URL)
 	if err != nil {
 		resp.WriteHeaderAndEntity(http.StatusBadRequest, map[string]interface{}{
 			"error":    err.Error(),

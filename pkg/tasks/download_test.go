@@ -1,8 +1,10 @@
 package tasks
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/xbapps/xbvr/pkg/config"
 	"github.com/xbapps/xbvr/pkg/models"
 )
 
@@ -46,6 +48,45 @@ func TestHeightFromQuality(t *testing.T) {
 		if got := heightFromQuality(in); got != want {
 			t.Errorf("heightFromQuality(%q) = %d, want %d", in, got, want)
 		}
+	}
+}
+
+func TestStartDownloadRejectsInvalidManualURL(t *testing.T) {
+	origEnabled, origDir := config.Config.BlowVRDownloader.Enabled, config.Config.BlowVRDownloader.DownloadDir
+	config.Config.BlowVRDownloader.Enabled = true
+	config.Config.BlowVRDownloader.DownloadDir = t.TempDir()
+	t.Cleanup(func() {
+		config.Config.BlowVRDownloader.Enabled = origEnabled
+		config.Config.BlowVRDownloader.DownloadDir = origDir
+	})
+
+	scene := models.Scene{ID: 99123, SceneURL: "https://blowvr.com/video/x/", SceneID: "blowvr-x"}
+	for _, u := range []string{"not a url", "ftp://cdn/x.mp4", "/relative.mp4"} {
+		if _, err := StartDownload(scene, "", "h264", u); err == nil {
+			t.Errorf("StartDownload accepted the invalid URL %q", u)
+		}
+	}
+}
+
+func TestStartDownloadDerivesQualityFromManualURL(t *testing.T) {
+	origEnabled, origDir := config.Config.BlowVRDownloader.Enabled, config.Config.BlowVRDownloader.DownloadDir
+	config.Config.BlowVRDownloader.Enabled = true
+	config.Config.BlowVRDownloader.DownloadDir = t.TempDir()
+	t.Cleanup(func() {
+		config.Config.BlowVRDownloader.Enabled = origEnabled
+		config.Config.BlowVRDownloader.DownloadDir = origDir
+	})
+
+	scene := models.Scene{ID: 99124, SceneURL: "https://blowvr.com/video/x/", SceneID: "blowvr-x"}
+	d, err := StartDownload(scene, "", "", "https://cdn.invalid.example/BLOWVR_x_8K_180x180_3dh.mp4")
+	if err != nil {
+		t.Fatalf("StartDownload: %v", err)
+	}
+	if d.Provider != "blowvr" || d.Quality != "8K" {
+		t.Errorf("download = %+v, want provider blowvr and quality 8K", d)
+	}
+	if !strings.Contains(d.ID, ":url:8K:h264") {
+		t.Errorf("download id = %q, want it keyed by the manual URL quality", d.ID)
 	}
 }
 

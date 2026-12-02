@@ -1,9 +1,12 @@
 package blowvr
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,6 +73,163 @@ func TestQualityLabel(t *testing.T) {
 		if got := QualityLabel(in); got != want {
 			t.Errorf("QualityLabel(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestQualityFromURL(t *testing.T) {
+	cases := map[string]string{
+		"https://cdn.example/BLOWVR_some_scene_8K_180x180_3dh.mp4":        "8K",
+		"https://cdn.example/BLOWVR_some_scene_4K_180x180_sbs.mp4?sig=8k": "4K",
+		"https://cdn.example/videos/HD_180x180_3dh/file":                  "HD",
+		"https://cdn.example/scene.mp4":                                   "",
+	}
+	for in, want := range cases {
+		if got := QualityFromURL(in); got != want {
+			t.Errorf("QualityFromURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDownloadFileDirectSkipsAuthorisation(t *testing.T) {
+	var accountCalls int
+	var gotCookie string
+	srv := withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/account/download" {
+			accountCalls++
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		gotCookie = r.Header.Get("Cookie")
+		_, _ = w.Write([]byte("video-bytes"))
+	})
+
+	dest := filepath.Join(t.TempDir(), "out.mp4")
+	done, err := DownloadFileDirect(context.Background(), srv.URL+"/8K_180x180_3dh.mp4", dest, func(int64, int64) {})
+	if err != nil {
+		t.Fatalf("DownloadFileDirect: %v", err)
+	}
+	if done != int64(len("video-bytes")) {
+		t.Errorf("wrote %d bytes, want %d", done, len("video-bytes"))
+	}
+	if accountCalls != 0 {
+		t.Errorf("account endpoint was called %d times, want 0", accountCalls)
+	}
+	if !strings.Contains(gotCookie, "session=abc") {
+		t.Errorf("file request did not carry the session cookie: %q", gotCookie)
+	}
+	raw, err := os.ReadFile(dest)
+	if err != nil || string(raw) != "video-bytes" {
+		t.Fatalf("file contents = %q, %v", raw, err)
+	}
+}
+
+func TestDownloadFileAuthorisesFirst(t *testing.T) {
+	var accountCalls int
+	srv := withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/account/download" {
+			accountCalls++
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		_, _ = w.Write([]byte("video-bytes"))
+	})
+
+	dest := filepath.Join(t.TempDir(), "out.mp4")
+	if _, err := DownloadFile(context.Background(), srv.URL+"/8K_180x180_3dh.mp4", dest, func(int64, int64) {}); err != nil {
+		t.Fatalf("DownloadFile: %v", err)
+	}
+	if accountCalls != 1 {
+		t.Errorf("account endpoint was called %d times, want 1", accountCalls)
+	}
+}
+
+func TestDownloadFileFallsBackWhenAuthorisationRefused(t *testing.T) {
+	var accountCalls int
+	srv := withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/account/download" {
+			accountCalls++
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"msg":"You have reached your daily download limit!"}`))
+			return
+		}
+		_, _ = w.Write([]byte("video-bytes"))
+	})
+
+	dest := filepath.Join(t.TempDir(), "out.mp4")
+	if _, err := DownloadFile(context.Background(), srv.URL+"/8K_180x180_3dh.mp4", dest, func(int64, int64) {}); err != nil {
+		t.Fatalf("DownloadFile: %v", err)
+	}
+	if accountCalls != 1 {
+		t.Errorf("account endpoint was called %d times, want 1", accountCalls)
+	}
+	if raw, err := os.ReadFile(dest); err != nil || string(raw) != "video-bytes" {
+		t.Fatalf("file contents = %q, %v", raw, err)
+	}
+}
+
+func TestDownloadFileReportsSiteReasonWhenTransferFails(t *testing.T) {
+	srv := withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/account/download" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"msg":"trial accounts cannot download"}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+
+	dest := filepath.Join(t.TempDir(), "out.mp4")
+	_, err := DownloadFile(context.Background(), srv.URL+"/8K_180x180_3dh.mp4", dest, func(int64, int64) {})
+	if err == nil || !strings.Contains(err.Error(), "trial accounts cannot download") {
+		t.Fatalf("err = %v, want the site's reason in the message", err)
+	}
+}
+
+func TestRenditionsFromPage(t *testing.T) {
+	page := []byte(`<script>{"downLoadVideoListForFront":[` +
+		`{"url":"https:\\u002F\\u002Fmov.blowvr.com\\u002Fblowvr_some-scene\\u002FBLOWVR_some-scene_8K_180x180_3dh.mp4?secure=a==,1","quality":"8K"},` +
+		`{"url":"https:\\u002F\\u002Fmov.blowvr.com\\u002Fblowvr_some-scene\\u002FBLOWVR_some-scene_4K_180x180_3dh.mp4?secure=b==,1"}]}</script>` +
+		`<video src="https:\\u002F\\u002Ftrailers.blowvr.com\\u002Fblowvr_some-scene\\u002FBLOWVR_some-scene_trailer_8K_180x180_3dh.mp4?secure=c"></video>`)
+	sizes := map[string]int64{"8K_180x180_3dh": 123}
+
+	out := renditionsFromPage(page, "some-scene", sizes)
+	if len(out) != 2 {
+		t.Fatalf("got %d renditions, want 2 (trailer must be skipped): %+v", len(out), out)
+	}
+	if out[0].Quality != "8K" || !strings.Contains(out[0].URL, "/BLOWVR_some-scene_8K_180x180_3dh.mp4?") {
+		t.Errorf("first rendition = %+v, want the decoded 8K URL", out[0])
+	}
+	if out[0].Size != 123 {
+		t.Errorf("size = %d, want the API's videoFiles size", out[0].Size)
+	}
+	if out[1].Quality != "4K" {
+		t.Errorf("second rendition = %+v, want 4K", out[1])
+	}
+}
+
+func TestGetRenditionsFallsBackToScenePage(t *testing.T) {
+	var pageCookie string
+	withBlowVRTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/videos/some-scene":
+			_, _ = w.Write([]byte(`{"status":{"code":1,"message":"Ok"},"data":{"item":{"slug":"some-scene",` +
+				`"videoFiles":[{"qualityKey":"8K_180x180_3dh","fileSize":99}],"downLoadVideoListForFront":[]}}}`))
+		case "/video/some-scene/":
+			pageCookie = r.Header.Get("Cookie")
+			_, _ = w.Write([]byte(`<script>{"downLoadVideoListForFront":[{"url":"https:\\u002F\\u002Fmov.blowvr.com\\u002Fblowvr_some-scene\\u002FBLOWVR_some-scene_8K_180x180_3dh.mp4?secure=a==,1"}]}</script>`))
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	})
+
+	rs, err := GetRenditions(models.Scene{SceneURL: "https://blowvr.com/video/some-scene/"})
+	if err != nil {
+		t.Fatalf("GetRenditions: %v", err)
+	}
+	if len(rs) != 1 || rs[0].Quality != "8K" || rs[0].Size != 99 {
+		t.Fatalf("renditions = %+v, want the page fallback with the API size", rs)
+	}
+	if !strings.Contains(pageCookie, "session=abc") {
+		t.Errorf("page request did not carry the session cookie: %q", pageCookie)
 	}
 }
 
