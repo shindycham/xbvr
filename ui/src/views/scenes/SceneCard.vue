@@ -124,7 +124,8 @@ export default {
       const id = (this.item.scene_id || '').toLowerCase()
       return url.includes('sexlikereal.com') || id.startsWith('slr-') ||
         url.includes('vrsmash.com') || id.startsWith('vrsmash-') ||
-        url.includes('blowvr.com') || id.startsWith('blowvr-')
+        url.includes('blowvr.com') || id.startsWith('blowvr-') ||
+        url.includes('vrporn.com') || id.startsWith('vrporn-')
     },
     videoFilesCount () {
       if (this.item.file == null) { return 0 }

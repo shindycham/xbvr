@@ -13,6 +13,7 @@ import (
 	"github.com/xbapps/xbvr/pkg/models"
 	"github.com/xbapps/xbvr/pkg/slr"
 	"github.com/xbapps/xbvr/pkg/tasks"
+	"github.com/xbapps/xbvr/pkg/vrporn"
 	"github.com/xbapps/xbvr/pkg/vrsmash"
 )
 
@@ -39,18 +40,26 @@ type ResponseDownloadStatus struct {
 	SLRSource           string               `json:"slr_cookie_source"`
 	VRSMashSource       string               `json:"vrsmash_cookie_source"`
 	BlowVRSource        string               `json:"blowvr_cookie_source"`
+	VRPornSource        string               `json:"vrporn_cookie_source"`
 	SLRDownloadDir      string               `json:"slr_download_dir"`
 	VRSMashDownloadDir  string               `json:"vrsmash_download_dir"`
 	BlowVRDownloadDir   string               `json:"blowvr_download_dir"`
+	VRPornDownloadDir   string               `json:"vrporn_download_dir"`
 	ConcurrentDownloads int                  `json:"concurrent_downloads"`
 
 	VRSMashTokenValid      bool      `json:"vrsmash_token_valid"`
 	VRSMashTokenExpires    time.Time `json:"vrsmash_token_expires"`
 	VRSMashAutoRefresh     bool      `json:"vrsmash_auto_refresh"`
 	VRSMashHasRefreshToken bool      `json:"vrsmash_has_refresh_token"`
+
+	VRPornTokenValid      bool      `json:"vrporn_token_valid"`
+	VRPornTokenExpires    time.Time `json:"vrporn_token_expires"`
+	VRPornAutoRefresh     bool      `json:"vrporn_auto_refresh"`
+	VRPornHasRefreshToken bool      `json:"vrporn_has_refresh_token"`
 }
 
-// DownloadResource exposes the scene downloaders (SexLikeReal, VRsMash, BlowVR).
+// DownloadResource exposes the scene downloaders (SexLikeReal, VRsMash,
+// BlowVR, VRPorn).
 type DownloadResource struct{}
 
 func (i DownloadResource) WebService() *restful.WebService {
@@ -92,21 +101,29 @@ func (i DownloadResource) WebService() *restful.WebService {
 
 func (i DownloadResource) status(req *restful.Request, resp *restful.Response) {
 	tokenExpiry, tokenValid, autoRefresh, hasRefreshToken := vrsmash.TokenStatus()
+	vrpornExpiry, vrpornValid, vrpornAutoRefresh, vrpornHasRefreshToken := vrporn.TokenStatus()
 
 	resp.WriteHeaderAndEntity(http.StatusOK, ResponseDownloadStatus{
 		Providers:           tasks.GetDownloadProviders(),
 		SLRSource:           slr.CookieSource(),
 		VRSMashSource:       vrsmash.CookieSource(),
 		BlowVRSource:        blowvr.CookieSource(),
+		VRPornSource:        vrporn.CookieSource(),
 		SLRDownloadDir:      config.Config.SLRDownloader.DownloadDir,
 		VRSMashDownloadDir:  config.Config.VRSMashDownloader.DownloadDir,
 		BlowVRDownloadDir:   config.Config.BlowVRDownloader.DownloadDir,
+		VRPornDownloadDir:   config.Config.VRPornDownloader.DownloadDir,
 		ConcurrentDownloads: config.Config.SLRDownloader.ConcurrentDownloads,
 
 		VRSMashTokenValid:      tokenValid,
 		VRSMashTokenExpires:    tokenExpiry,
 		VRSMashAutoRefresh:     autoRefresh,
 		VRSMashHasRefreshToken: hasRefreshToken,
+
+		VRPornTokenValid:      vrpornValid,
+		VRPornTokenExpires:    vrpornExpiry,
+		VRPornAutoRefresh:     vrpornAutoRefresh,
+		VRPornHasRefreshToken: vrpornHasRefreshToken,
 	})
 }
 

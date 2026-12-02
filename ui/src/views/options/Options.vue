@@ -31,6 +31,7 @@
             <b-menu-item :label="$t('SLR Downloader')" :active="active==='slr_downloader'" @click="setActive('slr_downloader')"/>
             <b-menu-item :label="$t('VRSmash Downloader')" :active="active==='vrsmash_downloader'" @click="setActive('vrsmash_downloader')"/>
             <b-menu-item :label="$t('BlowVR Downloader')" :active="active==='blowvr_downloader'" @click="setActive('blowvr_downloader')"/>
+            <b-menu-item :label="$t('VRPorn Downloader')" :active="active==='vrporn_downloader'" @click="setActive('vrporn_downloader')"/>
             <b-menu-item :label="$t('Torrent & NZB')" :active="active==='torrent_nzb'" @click="setActive('torrent_nzb')"/>
           </b-menu-list>
         </b-menu>
@@ -53,6 +54,7 @@
           <SLRDownloader v-show="active==='slr_downloader'"/>
           <VRSMashDownloader v-show="active==='vrsmash_downloader'"/>
           <BlowVRDownloader v-show="active==='blowvr_downloader'"/>
+          <VRPornDownloader v-show="active==='vrporn_downloader'"/>
           <TorrentNZB v-show="active==='torrent_nzb'"/>
           <SceneMatchParams v-if="showMatchParamsOverlay"/>
         </div>
@@ -78,11 +80,12 @@ import InterfaceAdvanced from './sections/InterfaceAdvanced.vue'
 import SLRDownloader from './sections/SLRDownloader.vue'
 import VRSMashDownloader from './sections/VRSMashDownloader.vue'
 import BlowVRDownloader from './sections/BlowVRDownloader.vue'
+import VRPornDownloader from './sections/VRPornDownloader.vue'
 import TorrentNZB from './sections/TorrentNZB.vue'
 import SceneMatchParams from './overlays/SceneMatchParams.vue'
 
 export default {
-  components: { Storage, SceneDataScrapers, SceneCreate, Funscripts, SceneDataImportExport, InterfaceWeb, InterfaceDLNA, InterfaceDeoVR, Cache, Previews, Schedules, InterfaceAdvanced, SLRDownloader, VRSMashDownloader, BlowVRDownloader, TorrentNZB, SceneMatchParams },
+  components: { Storage, SceneDataScrapers, SceneCreate, Funscripts, SceneDataImportExport, InterfaceWeb, InterfaceDLNA, InterfaceDeoVR, Cache, Previews, Schedules, InterfaceAdvanced, SLRDownloader, VRSMashDownloader, BlowVRDownloader, VRPornDownloader, TorrentNZB, SceneMatchParams },
   data: function () {
     return {
       active: 'storage'

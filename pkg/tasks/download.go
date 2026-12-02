@@ -17,6 +17,7 @@ import (
 	"github.com/xbapps/xbvr/pkg/downloadfile"
 	"github.com/xbapps/xbvr/pkg/models"
 	"github.com/xbapps/xbvr/pkg/slr"
+	"github.com/xbapps/xbvr/pkg/vrporn"
 	"github.com/xbapps/xbvr/pkg/vrsmash"
 )
 
@@ -300,6 +301,47 @@ func init() {
 		PreferredCodec: func() string { return "h264" },
 		Concurrent:     func() int { return config.Config.BlowVRDownloader.ConcurrentDownloads },
 		Rescan:         func() bool { return config.Config.BlowVRDownloader.RescanAfterDownload },
+	})
+
+	registerDownloadProvider(downloadProvider{
+		ID:      "vrporn",
+		Name:    "VRPorn",
+		Matches: vrporn.IsScene,
+		Renditions: func(scene models.Scene) ([]DownloadRendition, error) {
+			rs, err := vrporn.GetRenditions(scene)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]DownloadRendition, 0, len(rs))
+			for _, r := range rs {
+				out = append(out, DownloadRendition{
+					Provider: "vrporn",
+					Codec:    r.Codec,
+					Quality:  r.Quality,
+					Height:   r.Height,
+					Width:    r.Width,
+					Size:     r.Size,
+					URL:      r.URL,
+				})
+			}
+			return out, nil
+		},
+		Quota: func(force bool) (DownloadQuotaInfo, error) {
+			return DownloadQuotaInfo{
+				Provider:  "vrporn",
+				FetchedAt: time.Now(),
+				Error:     "VRPorn does not report a download quota",
+			}, nil
+		},
+		Filename: func(scene models.Scene, quality, codec string) string {
+			return vrporn.ExpectedFilename(scene, quality)
+		},
+		Download:       vrporn.DownloadFile,
+		Dir:            vrpornDownloadDir,
+		Enabled:        func() bool { return config.Config.VRPornDownloader.Enabled },
+		PreferredCodec: func() string { return "h264" },
+		Concurrent:     func() int { return config.Config.VRPornDownloader.ConcurrentDownloads },
+		Rescan:         func() bool { return config.Config.VRPornDownloader.RescanAfterDownload },
 	})
 }
 
@@ -689,6 +731,14 @@ func heightFromQuality(q string) int {
 
 func blowvrDownloadDir() string {
 	dir := config.Config.BlowVRDownloader.DownloadDir
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(os.ExpandEnv(dir))
+}
+
+func vrpornDownloadDir() string {
+	dir := config.Config.VRPornDownloader.DownloadDir
 	if dir == "" {
 		return ""
 	}

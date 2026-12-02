@@ -221,7 +221,7 @@ import ky from 'ky'
 import prettyBytes from 'pretty-bytes'
 
 const ACTIVE = ['queued', 'resolving', 'downloading', 'importing']
-const PROVIDER_NAMES = { slr: 'SexLikeReal', vrsmash: 'VRSmash' }
+const PROVIDER_NAMES = { slr: 'SexLikeReal', vrsmash: 'VRSmash', blowvr: 'BlowVR', vrporn: 'VRPorn' }
 
 export default {
   name: 'Downloads',

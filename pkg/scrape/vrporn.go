@@ -14,6 +14,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/xbapps/xbvr/pkg/config"
 	"github.com/xbapps/xbvr/pkg/models"
+	"github.com/xbapps/xbvr/pkg/vrporn"
 )
 
 func VRPorn(wg *models.ScrapeWG, updateSite bool, knownScenes []string, out chan<- models.ScrapedScene, singleSceneURL string, scraperID string, siteID string, company string, siteURL string, singeScrapeAdditionalInfo string, limitScraping bool, masterSiteId string) error {
@@ -118,8 +119,11 @@ func VRPorn(wg *models.ScrapeWG, updateSite bool, knownScenes []string, out chan
 				return true
 			})
 
-			// Filenames need to build
-			//see https://vrporn.com/sweet-teen-luci-shows-her-young-body-in-bleu-jeans/ as example of less resolutions
+			// Filenames so the downloader's output links automatically on rescan.
+			for _, q := range vrporn.FilenameQualities() {
+				sc.Filenames = append(sc.Filenames, vrporn.BuildFilenameFrom(sc.Site, sc.Title, slug, q))
+			}
+
 			out <- sc
 		}
 

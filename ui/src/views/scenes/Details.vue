@@ -463,7 +463,8 @@ export default {
       const id = (scene.scene_id || '').toLowerCase()
       return url.includes('sexlikereal.com') || id.startsWith('slr-') ||
         url.includes('vrsmash.com') || id.startsWith('vrsmash-') ||
-        url.includes('blowvr.com') || id.startsWith('blowvr-')
+        url.includes('blowvr.com') || id.startsWith('blowvr-') ||
+        url.includes('vrporn.com') || id.startsWith('vrporn-')
     },
     item () {
       const item = this.$store.state.overlay.details.scene
