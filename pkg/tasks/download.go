@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xbapps/xbvr/pkg/blowvr"
 	"github.com/xbapps/xbvr/pkg/common"
 	"github.com/xbapps/xbvr/pkg/config"
 	"github.com/xbapps/xbvr/pkg/downloadfile"
@@ -258,6 +259,47 @@ func init() {
 		PreferredCodec: func() string { return config.Config.VRSMashDownloader.PreferredCodec },
 		Concurrent:     func() int { return config.Config.SLRDownloader.ConcurrentDownloads },
 		Rescan:         func() bool { return config.Config.SLRDownloader.RescanAfterDownload },
+	})
+
+	registerDownloadProvider(downloadProvider{
+		ID:      "blowvr",
+		Name:    "BlowVR",
+		Matches: blowvr.IsScene,
+		Renditions: func(scene models.Scene) ([]DownloadRendition, error) {
+			rs, err := blowvr.GetRenditions(scene)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]DownloadRendition, 0, len(rs))
+			for _, r := range rs {
+				out = append(out, DownloadRendition{
+					Provider: "blowvr",
+					Codec:    r.Codec,
+					Quality:  r.Quality,
+					Height:   r.Height,
+					Width:    r.Width,
+					Size:     r.Size,
+					URL:      r.URL,
+				})
+			}
+			return out, nil
+		},
+		Quota: func(force bool) (DownloadQuotaInfo, error) {
+			return DownloadQuotaInfo{
+				Provider:  "blowvr",
+				FetchedAt: time.Now(),
+				Error:     "BlowVR enforces its daily download limit on the site and does not report it through an API",
+			}, nil
+		},
+		Filename: func(scene models.Scene, quality, codec string) string {
+			return blowvr.ExpectedFilename(scene, quality)
+		},
+		Download:       blowvr.DownloadFile,
+		Dir:            blowvrDownloadDir,
+		Enabled:        func() bool { return config.Config.BlowVRDownloader.Enabled },
+		PreferredCodec: func() string { return "h264" },
+		Concurrent:     func() int { return config.Config.BlowVRDownloader.ConcurrentDownloads },
+		Rescan:         func() bool { return config.Config.BlowVRDownloader.RescanAfterDownload },
 	})
 }
 
@@ -643,6 +685,14 @@ func heightFromQuality(q string) int {
 		return 0
 	}
 	return h
+}
+
+func blowvrDownloadDir() string {
+	dir := config.Config.BlowVRDownloader.DownloadDir
+	if dir == "" {
+		return ""
+	}
+	return filepath.Clean(os.ExpandEnv(dir))
 }
 
 func slrDownloadDir() string {

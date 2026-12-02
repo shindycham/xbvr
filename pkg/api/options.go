@@ -92,6 +92,15 @@ type RequestSaveOptionsSLRDownloader struct {
 	RescanAfterDownload bool   `json:"rescanAfterDownload"`
 }
 
+type RequestSaveOptionsBlowVRDownloader struct {
+	Enabled             bool   `json:"enabled"`
+	DownloadDir         string `json:"downloadDir"`
+	CookieConfigKey     string `json:"cookieConfigKey"`
+	UseFirefoxCookies   bool   `json:"useFirefoxCookies"`
+	ConcurrentDownloads int    `json:"concurrentDownloads"`
+	RescanAfterDownload bool   `json:"rescanAfterDownload"`
+}
+
 type RequestSaveOptionsAdvanced struct {
 	ShowInternalSceneId          bool      `json:"showInternalSceneId"`
 	ShowHSPApiLink               bool      `json:"showHSPApiLink"`
@@ -336,6 +345,10 @@ func (i ConfigResource) WebService() *restful.WebService {
 
 	// "VRSmash Downloader" section endpoints
 	ws.Route(ws.PUT("/vrsmash-downloader").To(i.saveOptionsVRSMashDownloader).
+		Metadata(restfulspec.KeyOpenAPITags, tags))
+
+	// "BlowVR Downloader" section endpoints
+	ws.Route(ws.PUT("/blowvr-downloader").To(i.saveOptionsBlowVRDownloader).
 		Metadata(restfulspec.KeyOpenAPITags, tags))
 
 	// "Torrent & NZB" section endpoints

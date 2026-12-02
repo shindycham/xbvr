@@ -122,7 +122,7 @@
                       <watchlist-button :item="item" v-if="!displayingAlternateSource"/>
                       <trailerlist-button :item="item" v-if="!displayingAlternateSource"/>
                       <favourite-button :item="item" v-if="!displayingAlternateSource"/>
-                      <slr-download-button :item="item" v-if="!displayingAlternateSource && isSLRScene"/>
+                      <slr-download-button :item="item" v-if="!displayingAlternateSource && isDownloadableScene"/>
                       <grab-search-button :item="item" v-if="!displayingAlternateSource"/>
                       <wishlist-button :item="item" v-if="!displayingAlternateSource"/>
                       <watched-button :item="item" v-if="!displayingAlternateSource"/>
@@ -456,13 +456,14 @@ export default {
     }
   },
   computed: {
-    isSLRScene () {
+    isDownloadableScene () {
       const scene = this.$store.state.overlay.details.scene
       if (!scene) { return false }
       const url = (scene.scene_url || '').toLowerCase()
       const id = (scene.scene_id || '').toLowerCase()
       return url.includes('sexlikereal.com') || id.startsWith('slr-') ||
-        url.includes('vrsmash.com') || id.startsWith('vrsmash-')
+        url.includes('vrsmash.com') || id.startsWith('vrsmash-') ||
+        url.includes('blowvr.com') || id.startsWith('blowvr-')
     },
     item () {
       const item = this.$store.state.overlay.details.scene

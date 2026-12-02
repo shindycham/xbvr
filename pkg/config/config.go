@@ -137,6 +137,14 @@ type ObjectConfig struct {
 		AutoRefreshToken  bool   `default:"false" json:"autoRefreshToken"`
 		RefreshToken      string `default:"" json:"refreshToken"`
 	} `json:"vrsmashDownloader"`
+	BlowVRDownloader struct {
+		Enabled             bool   `default:"true" json:"enabled"`
+		DownloadDir         string `default:"" json:"downloadDir"`
+		CookieConfigKey     string `default:"blowvr.com-downloader" json:"cookieConfigKey"`
+		UseFirefoxCookies   bool   `default:"true" json:"useFirefoxCookies"`
+		ConcurrentDownloads int    `default:"1" json:"concurrentDownloads"`
+		RescanAfterDownload bool   `default:"true" json:"rescanAfterDownload"`
+	} `json:"blowvrDownloader"`
 	// ReleaseMatching controls the parsed-release-name matcher. Torrent and NZB
 	// releases are named "Sitename.dd.mm.yyyy.actor.releasegroup", which never
 	// matches the filenames a scraper recorded, so unmatched files are also

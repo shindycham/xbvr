@@ -56,7 +56,7 @@
       <hidden-button :item="item" v-if="this.$store.state.optionsWeb.web.sceneHidden"/>
       <watchlist-button :item="item" v-if="this.$store.state.optionsWeb.web.sceneWatchlist"/>
       <trailerlist-button :item="item" v-if="this.$store.state.optionsWeb.web.sceneTrailerlist"/>
-      <slr-download-button :item="item" v-if="isSLRScene && this.$store.state.optionsWeb.web.sceneDownload"/>
+      <slr-download-button :item="item" v-if="isDownloadableScene && this.$store.state.optionsWeb.web.sceneDownload"/>
       <grab-search-button :item="item" v-if="this.$store.state.optionsWeb.web.sceneDownload"/>
       <favourite-button :item="item" v-if="this.$store.state.optionsWeb.web.sceneFavourite"/>
       <wishlist-button v-if="this.$store.state.optionsWeb.web.sceneWishlist && !item.is_available" :item="item"/>
@@ -119,11 +119,12 @@ export default {
     }
   },
   computed: {
-    isSLRScene () {
+    isDownloadableScene () {
       const url = (this.item.scene_url || '').toLowerCase()
       const id = (this.item.scene_id || '').toLowerCase()
       return url.includes('sexlikereal.com') || id.startsWith('slr-') ||
-        url.includes('vrsmash.com') || id.startsWith('vrsmash-')
+        url.includes('vrsmash.com') || id.startsWith('vrsmash-') ||
+        url.includes('blowvr.com') || id.startsWith('blowvr-')
     },
     videoFilesCount () {
       if (this.item.file == null) { return 0 }

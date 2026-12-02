@@ -8,6 +8,7 @@ import (
 	restfulspec "github.com/emicklei/go-restful-openapi/v2"
 	"github.com/emicklei/go-restful/v3"
 
+	"github.com/xbapps/xbvr/pkg/blowvr"
 	"github.com/xbapps/xbvr/pkg/config"
 	"github.com/xbapps/xbvr/pkg/models"
 	"github.com/xbapps/xbvr/pkg/slr"
@@ -37,8 +38,10 @@ type ResponseDownloadStatus struct {
 	Providers           []tasks.ProviderInfo `json:"providers"`
 	SLRSource           string               `json:"slr_cookie_source"`
 	VRSMashSource       string               `json:"vrsmash_cookie_source"`
+	BlowVRSource        string               `json:"blowvr_cookie_source"`
 	SLRDownloadDir      string               `json:"slr_download_dir"`
 	VRSMashDownloadDir  string               `json:"vrsmash_download_dir"`
+	BlowVRDownloadDir   string               `json:"blowvr_download_dir"`
 	ConcurrentDownloads int                  `json:"concurrent_downloads"`
 
 	VRSMashTokenValid      bool      `json:"vrsmash_token_valid"`
@@ -47,7 +50,7 @@ type ResponseDownloadStatus struct {
 	VRSMashHasRefreshToken bool      `json:"vrsmash_has_refresh_token"`
 }
 
-// DownloadResource exposes the scene downloaders (SexLikeReal, VRsMash).
+// DownloadResource exposes the scene downloaders (SexLikeReal, VRsMash, BlowVR).
 type DownloadResource struct{}
 
 func (i DownloadResource) WebService() *restful.WebService {
@@ -94,8 +97,10 @@ func (i DownloadResource) status(req *restful.Request, resp *restful.Response) {
 		Providers:           tasks.GetDownloadProviders(),
 		SLRSource:           slr.CookieSource(),
 		VRSMashSource:       vrsmash.CookieSource(),
+		BlowVRSource:        blowvr.CookieSource(),
 		SLRDownloadDir:      config.Config.SLRDownloader.DownloadDir,
 		VRSMashDownloadDir:  config.Config.VRSMashDownloader.DownloadDir,
+		BlowVRDownloadDir:   config.Config.BlowVRDownloader.DownloadDir,
 		ConcurrentDownloads: config.Config.SLRDownloader.ConcurrentDownloads,
 
 		VRSMashTokenValid:      tokenValid,

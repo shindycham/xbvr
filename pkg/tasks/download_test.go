@@ -56,6 +56,7 @@ func TestProviderMatching(t *testing.T) {
 	}{
 		{models.Scene{SceneURL: "https://www.sexlikereal.com/scenes/x-1/", SceneID: "slr-1"}, "slr"},
 		{models.Scene{SceneURL: "https://www.vrsmash.com/video/x/", SceneID: "vrsmash-abc"}, "vrsmash"},
+		{models.Scene{SceneURL: "https://blowvr.com/video/x/", SceneID: "blowvr-abc"}, "blowvr"},
 		{models.Scene{SceneURL: "https://example.com/x", SceneID: "other"}, ""},
 	}
 	for _, c := range cases {
